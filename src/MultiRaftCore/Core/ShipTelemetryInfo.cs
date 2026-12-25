@@ -21,6 +21,11 @@ namespace MultiRaftCore.Core
         public int MotorCount;
         public int SailCount;
         public int SteeringWheelCount;
+        public Vector3 MotorDirection;
+        public float MotorSpeed;
+        public int MotorStrength;
+        public float WaterDriftSpeed;
+        public float MaxSpeed;
         public Transform LockedPivot;
     }
 }

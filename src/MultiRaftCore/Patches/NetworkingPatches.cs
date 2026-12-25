@@ -23,7 +23,8 @@ namespace MultiRaftCore.Patches
             Message_IngameChat chatMsg = msg as Message_IngameChat;
             if (chatMsg != null && MrNetTransport.TryHandleIncomingPacket(chatMsg.messageText, remoteID))
             {
-                __result = true;
+                // Return false so host NetworkUpdateManager does NOT re-broadcast MRNET packets to all clients.
+                __result = false;
                 return false;
             }
             return true;

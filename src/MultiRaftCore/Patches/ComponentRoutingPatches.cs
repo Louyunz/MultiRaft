@@ -16,7 +16,29 @@ namespace MultiRaftCore.Patches
             state = t != null ? ShipScope.Enter(ShipRegistry.GetShip(t)) : default(ShipScope);
         }
 
-        // --- RaftVelocityManager removals (often called from DestroyImmediate outside CreateBlock scope) ---
+        // --- RaftVelocityManager add/remove routing ---
+
+        [HarmonyPatch(typeof(RaftVelocityManager), "AddMotor")]
+        [HarmonyPrefix]
+        private static void AddMotor_Prefix(MotorWheel motor, out ShipScope __state)
+        {
+            EnterForTransform(motor != null ? motor.transform : null, out __state);
+        }
+
+        [HarmonyPatch(typeof(RaftVelocityManager), "AddMotor")]
+        [HarmonyFinalizer]
+        private static void AddMotor_Finalizer(ShipScope __state) { __state.Dispose(); }
+
+        [HarmonyPatch(typeof(RaftVelocityManager), "AddSteeringWheel")]
+        [HarmonyPrefix]
+        private static void AddSteeringWheel_Prefix(SteeringWheel steeringWheel, out ShipScope __state)
+        {
+            EnterForTransform(steeringWheel != null ? steeringWheel.transform : null, out __state);
+        }
+
+        [HarmonyPatch(typeof(RaftVelocityManager), "AddSteeringWheel")]
+        [HarmonyFinalizer]
+        private static void AddSteeringWheel_Finalizer(ShipScope __state) { __state.Dispose(); }
 
         [HarmonyPatch(typeof(RaftVelocityManager), "RemoveMotor")]
         [HarmonyPrefix]
@@ -39,6 +61,85 @@ namespace MultiRaftCore.Patches
         [HarmonyPatch(typeof(RaftVelocityManager), "RemoveSteeringWheel")]
         [HarmonyFinalizer]
         private static void RemoveSteeringWheel_Finalizer(ShipScope __state) { __state.Dispose(); }
+
+        // --- MotorWheel state & direction routing (prevents RecalculateMotors crosstalk onto host ship) ---
+
+        [HarmonyPatch(typeof(MotorWheel), nameof(MotorWheel.SendOnMotorDirty))]
+        [HarmonyPrefix]
+        private static void Motor_SendDirty_Prefix(MotorWheel __instance, out ShipScope __state)
+        {
+            EnterForTransform(__instance != null ? __instance.transform : null, out __state);
+        }
+
+        [HarmonyPatch(typeof(MotorWheel), nameof(MotorWheel.SendOnMotorDirty))]
+        [HarmonyFinalizer]
+        private static void Motor_SendDirty_Finalizer(ShipScope __state) { __state.Dispose(); }
+
+        [HarmonyPatch(typeof(MotorWheel), nameof(MotorWheel.InversePushDirection))]
+        [HarmonyPrefix]
+        private static void Motor_Inverse_Prefix(MotorWheel __instance, out ShipScope __state)
+        {
+            EnterForTransform(__instance != null ? __instance.transform : null, out __state);
+        }
+
+        [HarmonyPatch(typeof(MotorWheel), nameof(MotorWheel.InversePushDirection))]
+        [HarmonyFinalizer]
+        private static void Motor_Inverse_Finalizer(ShipScope __state) { __state.Dispose(); }
+
+        [HarmonyPatch(typeof(MotorWheel), nameof(MotorWheel.ToggleEngine))]
+        [HarmonyPrefix]
+        private static void Motor_Toggle_Prefix(MotorWheel __instance, out ShipScope __state)
+        {
+            EnterForTransform(__instance != null ? __instance.transform : null, out __state);
+        }
+
+        [HarmonyPatch(typeof(MotorWheel), nameof(MotorWheel.ToggleEngine))]
+        [HarmonyFinalizer]
+        private static void Motor_Toggle_Finalizer(ShipScope __state) { __state.Dispose(); }
+
+        [HarmonyPatch(typeof(MotorWheel), nameof(MotorWheel.OnButtonPressed_ToggleEngine))]
+        [HarmonyPrefix]
+        private static void Motor_BtnToggle_Prefix(MotorWheel __instance, out ShipScope __state)
+        {
+            EnterForTransform(__instance != null ? __instance.transform : null, out __state);
+        }
+
+        [HarmonyPatch(typeof(MotorWheel), nameof(MotorWheel.OnButtonPressed_ToggleEngine))]
+        [HarmonyFinalizer]
+        private static void Motor_BtnToggle_Finalizer(ShipScope __state) { __state.Dispose(); }
+
+        [HarmonyPatch(typeof(MotorWheel), nameof(MotorWheel.OnButtonPressed_ChangeDirection))]
+        [HarmonyPrefix]
+        private static void Motor_BtnDir_Prefix(MotorWheel __instance, out ShipScope __state)
+        {
+            EnterForTransform(__instance != null ? __instance.transform : null, out __state);
+        }
+
+        [HarmonyPatch(typeof(MotorWheel), nameof(MotorWheel.OnButtonPressed_ChangeDirection))]
+        [HarmonyFinalizer]
+        private static void Motor_BtnDir_Finalizer(ShipScope __state) { __state.Dispose(); }
+
+        [HarmonyPatch(typeof(MotorWheel), nameof(MotorWheel.RestoreMotor))]
+        [HarmonyPrefix]
+        private static void Motor_Restore_Prefix(MotorWheel __instance, out ShipScope __state)
+        {
+            EnterForTransform(__instance != null ? __instance.transform : null, out __state);
+        }
+
+        [HarmonyPatch(typeof(MotorWheel), nameof(MotorWheel.RestoreMotor))]
+        [HarmonyFinalizer]
+        private static void Motor_Restore_Finalizer(ShipScope __state) { __state.Dispose(); }
+
+        [HarmonyPatch(typeof(MotorWheel), nameof(MotorWheel.Deserialize))]
+        [HarmonyPrefix]
+        private static void Motor_Deserialize_Prefix(MotorWheel __instance, out ShipScope __state)
+        {
+            EnterForTransform(__instance != null ? __instance.transform : null, out __state);
+        }
+
+        [HarmonyPatch(typeof(MotorWheel), nameof(MotorWheel.Deserialize))]
+        [HarmonyFinalizer]
+        private static void Motor_Deserialize_Finalizer(ShipScope __state) { __state.Dispose(); }
 
         // --- Sail ---
 

@@ -41,6 +41,9 @@ namespace MultiRaftCore.Core
 
         public ShipTelemetryInfo ToTelemetry()
         {
+            ShipState src = (IsHostShip && !ShipScope.IsInsideGuestScope)
+                ? ShipScope.CaptureCurrentGlobals()
+                : State;
             return new ShipTelemetryInfo
             {
                 ShipId = ShipId,
@@ -54,9 +57,14 @@ namespace MultiRaftCore.Core
                 AnchorCount = Raft != null ? Raft.AnchorCount : 0,
                 FoundationCount = RaftBounds != null ? RaftBounds.FoundationCount : 0,
                 WalkableBlockCount = RaftBounds != null ? RaftBounds.WalkableBlocksCount : 0,
-                MotorCount = State.Motors != null ? State.Motors.Count : 0,
-                SailCount = State.AllSails != null ? State.AllSails.Count : 0,
-                SteeringWheelCount = State.SteeringWheels != null ? State.SteeringWheels.Count : 0,
+                MotorCount = src.Motors != null ? src.Motors.Count : 0,
+                SailCount = src.AllSails != null ? src.AllSails.Count : 0,
+                SteeringWheelCount = src.SteeringWheels != null ? src.SteeringWheels.Count : 0,
+                MotorDirection = src.MotorDirection,
+                MotorSpeed = src.MotorSpeed,
+                MotorStrength = src.MotorStrength,
+                WaterDriftSpeed = Raft != null ? Raft.waterDriftSpeed : 0f,
+                MaxSpeed = Raft != null ? Raft.maxSpeed : 0f,
                 LockedPivot = LockedPivot
             };
         }

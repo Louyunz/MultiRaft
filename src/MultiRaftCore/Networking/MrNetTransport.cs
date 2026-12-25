@@ -156,7 +156,7 @@ namespace MultiRaftCore.Networking
 
             if (poses.Count > 0)
             {
-                BroadcastToClients(MrNetCodec.EncodeShipPoses(poses));
+                BroadcastToClientsUnreliable(MrNetCodec.EncodeShipPoses(poses));
             }
         }
 
@@ -566,6 +566,19 @@ namespace MultiRaftCore.Networking
             Message_IngameChat msg = new Message_IngameChat(
                 Messages.Ingame_Chat_Message, chat, net.LocalSteamID, MrNetCodec.PacketPrefix + payload);
             net.RPC(msg, Target.Other, EP2PSend.k_EP2PSendReliable, NetworkChannel.Channel_Game);
+        }
+
+        private static void BroadcastToClientsUnreliable(string payload)
+        {
+            Raft_Network net = ComponentManager<Raft_Network>.Value;
+            ChatManager chat = ComponentManager<ChatManager>.Value;
+            if (net == null || chat == null || !Raft_Network.IsHost || net.PlayerCount <= 1)
+            {
+                return;
+            }
+            Message_IngameChat msg = new Message_IngameChat(
+                Messages.Ingame_Chat_Message, chat, net.LocalSteamID, MrNetCodec.PacketPrefix + payload);
+            net.RPC(msg, Target.Other, EP2PSend.k_EP2PSendUnreliable, NetworkChannel.Channel_Game);
         }
     }
 }

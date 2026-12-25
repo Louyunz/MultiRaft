@@ -90,6 +90,8 @@ namespace MultiRaftCore.UI
                     $"Ship #{s.ShipId} {(s.IsHostShip ? "[HOST]" : "[GUEST]")} | Pos=({s.Position.x:F1}, {s.Position.z:F1}) RotY={s.RotationY:F1}° | Vel={s.Velocity.magnitude:F2} m/s");
                 GUILayout.Label(
                     $"  Blocks: Fnd={s.FoundationCount} Walk={s.WalkableBlockCount} | Motors={s.MotorCount} Sails={s.SailCount} Wheels={s.SteeringWheelCount} | Anchors={s.AnchorCount} ({(s.IsAnchored ? "ANCHORED" : "FREE")})");
+                GUILayout.Label(
+                    $"  Prop: mDir=({s.MotorDirection.x:F2}, {s.MotorDirection.z:F2}) mSpd={s.MotorSpeed:F2} mStr={s.MotorStrength} drift={s.WaterDriftSpeed:F2} max={s.MaxSpeed:F2}");
                 GUILayout.EndVertical();
             }
             GUILayout.EndScrollView();

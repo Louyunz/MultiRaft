@@ -4,6 +4,6 @@ namespace MultiRaftCore
     {
         public const string Guid = "com.multiraft.core";
         public const string Name = "MultiRaftCore";
-        public const string Version = "0.1.0";
+        public const string Version = "0.1.1";
     }
 }

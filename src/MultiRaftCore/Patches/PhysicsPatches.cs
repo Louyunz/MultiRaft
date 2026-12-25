@@ -19,6 +19,10 @@ namespace MultiRaftCore.Patches
             AccessTools.Method(typeof(RaftVelocityManager), "RecalculateMotors");
         private static readonly FieldInfo IdleEmitterField =
             AccessTools.Field(typeof(Raft), "eventEmitter_idle");
+        private static readonly FieldInfo RaftBodyField =
+            AccessTools.Field(typeof(Raft), "body");
+        private static readonly FieldInfo RaftSpeedField =
+            AccessTools.Field(typeof(Raft), "speed");
 
         [HarmonyPatch(typeof(Raft), "FixedUpdate")]
         [HarmonyPrefix]
@@ -26,6 +30,81 @@ namespace MultiRaftCore.Patches
         {
             ShipInstance ship = ShipRegistry.GetShip(__instance);
             __state = ShipScope.Enter(ship);
+        }
+
+        [HarmonyPatch(typeof(Raft), "FixedUpdate")]
+        [HarmonyPostfix]
+        private static void Raft_FixedUpdate_Postfix(Raft __instance)
+        {
+            if (!Raft_Network.IsHost || __instance == null || __instance.IsAnchored)
+            {
+                return;
+            }
+            if (GameModeValueManager.GetCurrentGameModeValue().raftSpecificVariables.isRaftAlwaysAnchored)
+            {
+                return;
+            }
+            if (!Raft_Network.WorldHasBeenRecieved && !GameManager.IsInNewGame)
+            {
+                return;
+            }
+            if (RaftVelocityManager.MotorDirection != Vector3.zero)
+            {
+                return;
+            }
+
+            float bonusCfg = MultiRaftConfig.SailDownwindSpeedBonus != null
+                ? MultiRaftConfig.SailDownwindSpeedBonus.Value
+                : 0.40f;
+            if (bonusCfg <= 0f)
+            {
+                return;
+            }
+
+            float speed = RaftSpeedField != null ? (float)RaftSpeedField.GetValue(__instance) : 0f;
+            if (speed <= 0f)
+            {
+                return;
+            }
+
+            Rigidbody body = RaftBodyField != null ? RaftBodyField.GetValue(__instance) as Rigidbody : null;
+            if (body == null)
+            {
+                return;
+            }
+
+            List<Sail> allSails = Sail.AllSails;
+            if (allSails == null || allSails.Count == 0)
+            {
+                return;
+            }
+
+            Vector3 sailDir = Vector3.zero;
+            bool anyOpen = false;
+            for (int i = 0; i < allSails.Count; i++)
+            {
+                Sail sail = allSails[i];
+                if (sail != null && sail.open)
+                {
+                    sailDir += sail.GetNormalizedDirection();
+                    anyOpen = true;
+                }
+            }
+
+            if (anyOpen && sailDir.sqrMagnitude > 0.001f)
+            {
+                Vector3 dir = sailDir.normalized;
+                if (dir.z > 0f)
+                {
+                    float ramp = Mathf.Clamp01(speed / Mathf.Max(0.01f, __instance.waterDriftSpeed));
+                    float extraForce = bonusCfg * dir.z * ramp;
+                    body.AddForce(dir * extraForce);
+                    if (body.velocity.sqrMagnitude > __instance.maxVelocity)
+                    {
+                        body.velocity = Vector3.ClampMagnitude(body.velocity, __instance.maxVelocity);
+                    }
+                }
+            }
         }
 
         [HarmonyPatch(typeof(Raft), "FixedUpdate")]

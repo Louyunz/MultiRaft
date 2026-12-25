@@ -9,6 +9,7 @@ namespace MultiRaftCore
         public static ConfigEntry<bool> FilterCrossShipStability { get; private set; }
         public static ConfigEntry<float> DefaultSpawnOffsetMeters { get; private set; }
         public static ConfigEntry<float> MaxRecommendedShipDistance { get; private set; }
+        public static ConfigEntry<float> SailDownwindSpeedBonus { get; private set; }
         public static ConfigEntry<bool> VerboseLogging { get; private set; }
 
         public static void Bind(ConfigFile config)
@@ -36,6 +37,12 @@ namespace MultiRaftCore
                 "MaxRecommendedShipDistance",
                 1000f,
                 "Soft recommended maximum distance between a guest ship and the host ship.");
+
+            SailDownwindSpeedBonus = config.Bind(
+                "Physics",
+                "SailDownwindSpeedBonus",
+                0.00f,
+                "Extra thrust force added to a ship with an open sail pointing downwind (+Z) when no engine is active (0 restores vanilla behavior where downwind sails match bare drift speed).");
 
             VerboseLogging = config.Bind(
                 "Diagnostics",

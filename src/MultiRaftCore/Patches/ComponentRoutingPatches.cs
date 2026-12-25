@@ -143,6 +143,17 @@ namespace MultiRaftCore.Patches
 
         // --- Sail ---
 
+        [HarmonyPatch(typeof(Sail), "OnBlockPlaced")]
+        [HarmonyPrefix]
+        private static void Sail_OnBlockPlaced_Prefix(Sail __instance, out ShipScope __state)
+        {
+            EnterForTransform(__instance != null ? __instance.transform : null, out __state);
+        }
+
+        [HarmonyPatch(typeof(Sail), "OnBlockPlaced")]
+        [HarmonyFinalizer]
+        private static void Sail_OnBlockPlaced_Finalizer(ShipScope __state) { __state.Dispose(); }
+
         [HarmonyPatch(typeof(Sail), "Start")]
         [HarmonyPrefix]
         private static void Sail_Start_Prefix(Sail __instance, out ShipScope __state)

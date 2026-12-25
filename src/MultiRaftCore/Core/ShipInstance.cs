@@ -44,6 +44,17 @@ namespace MultiRaftCore.Core
             ShipState src = (IsHostShip && !ShipScope.IsInsideGuestScope)
                 ? ShipScope.CaptureCurrentGlobals()
                 : State;
+            int openSails = 0;
+            if (src.AllSails != null)
+            {
+                for (int i = 0; i < src.AllSails.Count; i++)
+                {
+                    if (src.AllSails[i] != null && src.AllSails[i].open)
+                    {
+                        openSails++;
+                    }
+                }
+            }
             return new ShipTelemetryInfo
             {
                 ShipId = ShipId,
@@ -59,6 +70,7 @@ namespace MultiRaftCore.Core
                 WalkableBlockCount = RaftBounds != null ? RaftBounds.WalkableBlocksCount : 0,
                 MotorCount = src.Motors != null ? src.Motors.Count : 0,
                 SailCount = src.AllSails != null ? src.AllSails.Count : 0,
+                OpenSailCount = openSails,
                 SteeringWheelCount = src.SteeringWheels != null ? src.SteeringWheels.Count : 0,
                 MotorDirection = src.MotorDirection,
                 MotorSpeed = src.MotorSpeed,

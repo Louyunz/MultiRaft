@@ -20,6 +20,7 @@ namespace MultiRaftCore.Core
         public int WalkableBlockCount;
         public int MotorCount;
         public int SailCount;
+        public int OpenSailCount;
         public int SteeringWheelCount;
         public Vector3 MotorDirection;
         public float MotorSpeed;

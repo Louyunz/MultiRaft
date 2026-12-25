@@ -32,7 +32,7 @@ Requires the .NET SDK (for Roslyn `csc.dll`) and a local *Raft* installation wit
 # Compile without deploying to BepInEx/plugins
 powershell -ExecutionPolicy Bypass -File scripts/build.ps1 -NoDeploy
 
-# Compile and deploy to <RaftDir>\BepInEx\plugins\MultiRaftCore
+# Compile and deploy to <RaftDir>\BepInEx\plugins\MultiRaftCore.dll
 powershell -ExecutionPolicy Bypass -File scripts/build.ps1 -RaftDir "D:\Program Files (x86)\Steam\steamapps\common\Raft"
 
 # Run pure-C# unit tests

@@ -119,14 +119,12 @@ if (-not $NoDeploy) {
     if (-not (Test-Path -LiteralPath $pluginsDir)) {
         throw "BepInEx plugins directory not found: $pluginsDir"
     }
-    $legacyFlatDll = Join-Path $pluginsDir 'MultiRaftCore.dll'
-    if (Test-Path -LiteralPath $legacyFlatDll) {
-        Remove-Item -LiteralPath $legacyFlatDll -Force
-        Write-Host "Removed legacy flat plugin: $legacyFlatDll"
+    $legacySubDir = Join-Path $pluginsDir 'MultiRaftCore'
+    if (Test-Path -LiteralPath $legacySubDir) {
+        Remove-Item -LiteralPath $legacySubDir -Recurse -Force
+        Write-Host "Removed legacy plugin folder: $legacySubDir"
     }
-    $destModDir = Join-Path $pluginsDir 'MultiRaftCore'
-    New-Item -ItemType Directory -Force -Path $destModDir | Out-Null
-    $destDll = Join-Path $destModDir 'MultiRaftCore.dll'
+    $destDll = Join-Path $pluginsDir 'MultiRaftCore.dll'
     Copy-Item -LiteralPath $outDll -Destination $destDll -Force
     Write-Host "Deployed DLL -> $destDll"
 }

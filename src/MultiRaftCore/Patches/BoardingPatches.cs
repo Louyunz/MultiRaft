@@ -46,8 +46,20 @@ namespace MultiRaftCore.Patches
 
         [HarmonyPatch(typeof(PersonController), nameof(PersonController.SetCorrectGroundParent))]
         [HarmonyPrefix]
-        private static void SetCorrectGroundParent_Prefix(PersonController __instance, RaycastHit groundHit)
+        private static void SetCorrectGroundParent_Prefix(PersonController __instance, ref RaycastHit groundHit)
         {
+            if (groundHit.collider == null)
+            {
+                RaycastHit blockHit;
+                if (Physics.SphereCast(__instance.transform.position, 0.5f, Vector3.down, out blockHit, 3.0f, LayerMasks.MASK_Block, QueryTriggerInteraction.Ignore))
+                {
+                    if (blockHit.collider != null && ShipRegistry.GetShipId(blockHit.transform) != 0)
+                    {
+                        groundHit = blockHit;
+                    }
+                }
+            }
+
             if (groundHit.collider == null)
             {
                 return;
@@ -76,6 +88,30 @@ namespace MultiRaftCore.Patches
             if (np != null && np.IsLocalPlayer)
             {
                 MrNetTransport.NotifyLocalPlayerShipChanged(hitShip.ShipId);
+            }
+        }
+
+        [HarmonyPatch(typeof(PersonController), nameof(PersonController.SetCorrectGroundParent))]
+        [HarmonyPostfix]
+        private static void SetCorrectGroundParent_Postfix(PersonController __instance)
+        {
+            Network_Player np = PersonPlayerNetworkField != null ? PersonPlayerNetworkField.GetValue(__instance) as Network_Player : null;
+            if (np != null && np.IsLocalPlayer && __instance.transform.parent == null && ShipRegistry.LocalPlayerShipId != 0)
+            {
+                MrNetTransport.NotifyLocalPlayerShipChanged(0);
+            }
+        }
+
+        [HarmonyPatch(typeof(ExtensionMethods), nameof(ExtensionMethods.ParentedToRaft))]
+        [HarmonyPostfix]
+        private static void ExtensionMethods_ParentedToRaft_Postfix(Transform transform, ref bool __result)
+        {
+            if (!__result && transform != null && transform.parent != null)
+            {
+                if (transform.parent.GetComponent<ShipMarker>() != null)
+                {
+                    __result = true;
+                }
             }
         }
 

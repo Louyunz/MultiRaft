@@ -413,6 +413,10 @@ namespace MultiRaftCore.Networking
                             if (b.blockColliders[c] != null) b.blockColliders[c].enabled = true;
                         }
                     }
+                    if (targetShip.Consolidator != null)
+                    {
+                        targetShip.Consolidator.AddBlock(b);
+                    }
 
                     // Re-register propulsion/sail components under the target ship scope.
                     using (ShipScope.Enter(targetShip))

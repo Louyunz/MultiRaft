@@ -18,6 +18,7 @@ namespace MultiRaftCore.Core
         public Buoyancy Buoyancy { get; set; }
         public RaftBounds RaftBounds { get; set; }
         public RaftCollisionManager CollisionManager { get; set; }
+        public BlockCollisionConsolidator Consolidator { get; set; }
         public Transform LockedPivot { get; set; }
 
         public ShipState State { get; }

@@ -217,10 +217,14 @@ namespace MultiRaftCore.Factory
             cloneBoundsGo.transform.localScale = Vector3.one;
             RaftBounds cloneBounds = cloneBoundsGo.AddComponent<RaftBounds>();
 
+            // Attach a fresh filtered BlockCollisionConsolidator on MR_LockedPivot_<id> (BakedBlocks layer)
+            // so guest ships expose a MeshCollider on MASK_GroundMask just like the host raft.
+            BlockCollisionConsolidator cloneConsolidator = cloneLockedPivotGo.AddComponent<BlockCollisionConsolidator>();
+
             // Rewire all serialized cross-references to the clone's own components.
             if (RaftBodyField != null) RaftBodyField.SetValue(cloneRaft, cloneBody);
             if (RaftBuoyancyField != null) RaftBuoyancyField.SetValue(cloneRaft, cloneBuoyancy);
-            cloneRaft.blockCollisionConsolidator = null;
+            cloneRaft.blockCollisionConsolidator = cloneConsolidator;
             cloneRaft.remoteAnchors = new List<Anchor_Stationary>();
 
             if (ColMgrBodyField != null) ColMgrBodyField.SetValue(cloneColMgr, cloneBody);
@@ -232,11 +236,11 @@ namespace MultiRaftCore.Factory
             if (BuoyancyLockedPivotField != null) BuoyancyLockedPivotField.SetValue(cloneBuoyancy, cloneLockedPivot);
             if (BuoyancyRotatePivotField != null) BuoyancyRotatePivotField.SetValue(cloneBuoyancy, cloneRotatePivot);
 
-            // Rewire FollowTransform on BuoyancyScript to track THIS ship's Raft transform!
+            // Rewire FollowTransform on BuoyancyScript to track THIS ship's Rigidbody transform (matching vanilla host).
             FollowTransform follow = cloneBuoyGo.GetComponent<FollowTransform>();
             if (follow != null && FollowTargetField != null)
             {
-                FollowTargetField.SetValue(follow, cloneRaft.transform);
+                FollowTargetField.SetValue(follow, cloneBody.transform);
             }
 
             // Attach ShipMarker to every key transform so GetShip(Transform) resolves cleanly.
@@ -248,14 +252,14 @@ namespace MultiRaftCore.Factory
             ShipRegistry.AttachMarker(cloneColMgr.transform, shipId);
             ShipRegistry.AttachMarker(cloneBuoyancy.transform, shipId);
 
-            // Prepare isolated ShipState (Consolidator deliberately null so guest blocks keep own colliders).
+            // Prepare isolated ShipState pointing to the guest ship's own filtered consolidator.
             ShipState state = new ShipState
             {
                 LockedBuildPivot = cloneLockedPivot,
                 Raft = cloneRaft,
                 RaftBounds = cloneBounds,
                 RaftCollisionManager = cloneColMgr,
-                BlockCollisionConsolidator = null,
+                BlockCollisionConsolidator = cloneConsolidator,
                 SteeringWheels = new List<SteeringWheel>(),
                 Motors = new List<MotorWheel>(),
                 VelocityManagerRaft = cloneRaft,
@@ -279,6 +283,7 @@ namespace MultiRaftCore.Factory
                 Buoyancy = cloneBuoyancy,
                 RaftBounds = cloneBounds,
                 CollisionManager = cloneColMgr,
+                Consolidator = cloneConsolidator,
                 LockedPivot = cloneLockedPivot
             };
 
@@ -324,6 +329,7 @@ namespace MultiRaftCore.Factory
             }
 
             ship.LastMotorRecalcRotation = cloneRaft.transform.rotation;
+            BoundsAndColliderPatches.EnableRaftCollisionMatrix(cloneColMgr);
 
             ModLog.Info($"[ShipFactory] Spawned guest ship {shipId} at ({worldPos.x:F1}, {worldPos.z:F1}) rotY={rotY:F1}");
 

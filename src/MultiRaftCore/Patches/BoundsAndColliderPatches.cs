@@ -15,8 +15,52 @@ namespace MultiRaftCore.Patches
     [HarmonyPatch]
     internal static class BoundsAndColliderPatches
     {
+        private struct TempActivationEntry
+        {
+            public BlockCollisionConsolidator Consolidator;
+            public int CellIndex;
+        }
+
         private static readonly FieldInfo ColMgrBlocksListField = AccessTools.Field(typeof(RaftCollisionManager), "blocks");
+        private static readonly Dictionary<int, List<TempActivationEntry>> _guestTempActivations =
+            new Dictionary<int, List<TempActivationEntry>>();
         private static bool _forwardingRemove;
+        private static bool _forwardingTempActivate;
+
+        public static void EnableRaftCollisionMatrix(RaftCollisionManager colMgr)
+        {
+            HashSet<int> layers = new HashSet<int>();
+            int raftColLayer = LayerMask.NameToLayer("RaftCollision");
+            if (raftColLayer >= 0)
+            {
+                layers.Add(raftColLayer);
+            }
+            if (colMgr != null)
+            {
+                layers.Add(colMgr.gameObject.layer);
+                BoxCollider[] cols = colMgr.GetComponentsInChildren<BoxCollider>(true);
+                for (int i = 0; i < cols.Length; i++)
+                {
+                    if (cols[i] != null)
+                    {
+                        layers.Add(cols[i].gameObject.layer);
+                    }
+                }
+            }
+
+            List<int> list = new List<int>(layers);
+            for (int i = 0; i < list.Count; i++)
+            {
+                for (int j = i; j < list.Count; j++)
+                {
+                    if (Physics.GetIgnoreLayerCollision(list[i], list[j]))
+                    {
+                        Physics.IgnoreLayerCollision(list[i], list[j], false);
+                        ModLog.Info($"[BoundsAndColliderPatches] Enabled collision between layers {list[i]} ({LayerMask.LayerToName(list[i])}) and {list[j]} ({LayerMask.LayerToName(list[j])}).");
+                    }
+                }
+            }
+        }
 
         [HarmonyPatch(typeof(RaftCollisionManager), "Start")]
         [HarmonyPostfix]
@@ -71,6 +115,7 @@ namespace MultiRaftCore.Patches
             {
                 __instance.Initialize();
             }
+            EnableRaftCollisionMatrix(__instance);
             Physics.SyncTransforms();
         }
 
@@ -156,15 +201,138 @@ namespace MultiRaftCore.Patches
             }
         }
 
+        [HarmonyPatch(typeof(BlockCollisionConsolidator), "OnEnable")]
+        [HarmonyPrefix]
+        private static void Consolidator_OnEnable_Prefix(out BlockCollisionConsolidator __state)
+        {
+            __state = ComponentManager<BlockCollisionConsolidator>.Value;
+        }
+
+        [HarmonyPatch(typeof(BlockCollisionConsolidator), "OnEnable")]
+        [HarmonyPostfix]
+        private static void Consolidator_OnEnable_Postfix(BlockCollisionConsolidator __instance, BlockCollisionConsolidator __state)
+        {
+            if (ShipRegistry.GetShipId(__instance.transform) != 0)
+            {
+                ComponentManager<BlockCollisionConsolidator>.Value = __state;
+            }
+        }
+
+        [HarmonyPatch(typeof(BlockCollisionConsolidator), "OnDisable")]
+        [HarmonyPrefix]
+        private static void Consolidator_OnDisable_Prefix(out BlockCollisionConsolidator __state)
+        {
+            __state = ComponentManager<BlockCollisionConsolidator>.Value;
+        }
+
+        [HarmonyPatch(typeof(BlockCollisionConsolidator), "OnDisable")]
+        [HarmonyPostfix]
+        private static void Consolidator_OnDisable_Postfix(BlockCollisionConsolidator __instance, BlockCollisionConsolidator __state)
+        {
+            if (__state != null && __state != __instance)
+            {
+                ComponentManager<BlockCollisionConsolidator>.Value = __state;
+            }
+        }
+
         [HarmonyPatch(typeof(BlockCollisionConsolidator), nameof(BlockCollisionConsolidator.AddBlock))]
         [HarmonyPrefix]
-        private static bool Consolidator_AddBlock_Prefix(Block block)
+        private static bool Consolidator_AddBlock_Prefix(BlockCollisionConsolidator __instance, Block block)
         {
             if (block == null)
             {
                 return false;
             }
-            return ShipRegistry.GetShipId(block.transform) == 0;
+            ushort myShipId = ShipRegistry.GetShipId(__instance.transform);
+            ushort blockShipId = ShipRegistry.GetShipId(block.transform);
+            return myShipId == blockShipId;
+        }
+
+        [HarmonyPatch(typeof(BlockCollisionConsolidator), nameof(BlockCollisionConsolidator.TempActivateCellAndNeighbours), new[] { typeof(Vector3) })]
+        [HarmonyPostfix]
+        private static void Consolidator_TempActivate_Postfix(BlockCollisionConsolidator __instance, Vector3 cellPosition, int __result)
+        {
+            if (_forwardingTempActivate || ShipRegistry.GetShipId(__instance.transform) != 0)
+            {
+                return;
+            }
+
+            List<ShipInstance> guests = ShipRegistry.GetGuestShipsSnapshot();
+            if (guests.Count == 0)
+            {
+                return;
+            }
+
+            _forwardingTempActivate = true;
+            try
+            {
+                List<TempActivationEntry> entries = new List<TempActivationEntry>(guests.Count);
+                for (int i = 0; i < guests.Count; i++)
+                {
+                    BlockCollisionConsolidator gc = guests[i].Consolidator;
+                    if (gc != null && gc != __instance && gc.enabled && gc.gameObject.activeInHierarchy)
+                    {
+                        int guestCell = gc.TempActivateCellAndNeighbours(cellPosition);
+                        entries.Add(new TempActivationEntry { Consolidator = gc, CellIndex = guestCell });
+                    }
+                }
+                if (entries.Count > 0)
+                {
+                    _guestTempActivations[__result] = entries;
+                }
+            }
+            finally
+            {
+                _forwardingTempActivate = false;
+            }
+        }
+
+        [HarmonyPatch(typeof(BlockCollisionConsolidator), nameof(BlockCollisionConsolidator.RemoveTempActivate))]
+        [HarmonyPostfix]
+        private static void Consolidator_RemoveTempActivate_Postfix(BlockCollisionConsolidator __instance, int cellIndex)
+        {
+            if (_forwardingTempActivate || ShipRegistry.GetShipId(__instance.transform) != 0)
+            {
+                return;
+            }
+
+            List<TempActivationEntry> entries;
+            if (!_guestTempActivations.TryGetValue(cellIndex, out entries))
+            {
+                return;
+            }
+            _guestTempActivations.Remove(cellIndex);
+
+            _forwardingTempActivate = true;
+            try
+            {
+                for (int i = 0; i < entries.Count; i++)
+                {
+                    TempActivationEntry e = entries[i];
+                    if (e.Consolidator != null && e.Consolidator.enabled && e.Consolidator.gameObject.activeInHierarchy)
+                    {
+                        e.Consolidator.RemoveTempActivate(e.CellIndex);
+                    }
+                }
+            }
+            finally
+            {
+                _forwardingTempActivate = false;
+            }
+        }
+
+        [HarmonyPatch(typeof(Block), "OnDestroy")]
+        [HarmonyPrefix]
+        private static void Block_OnDestroy_Prefix(Block __instance, out ShipScope __state)
+        {
+            __state = __instance != null ? ShipScope.Enter(ShipRegistry.GetShip(__instance.transform)) : default(ShipScope);
+        }
+
+        [HarmonyPatch(typeof(Block), "OnDestroy")]
+        [HarmonyFinalizer]
+        private static void Block_OnDestroy_Finalizer(ShipScope __state)
+        {
+            __state.Dispose();
         }
 
         // Optional cross-ship stability filtering: ignore colliders belonging to other ships.

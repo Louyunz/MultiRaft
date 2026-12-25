@@ -7,6 +7,7 @@ using BepInEx;
 using FMODUnity;
 using HarmonyLib;
 using MultiRaftCore.Core;
+using MultiRaftCore.Patches;
 using UnityEngine;
 
 namespace MultiRaftCore.Factory
@@ -130,6 +131,38 @@ namespace MultiRaftCore.Factory
             }
 
             sb.AppendLine();
+            sb.AppendLine("[LayerMasks & Physics Matrix]");
+            sb.AppendLine($"  MASK_GroundMask: {FormatLayerMask(LayerMasks.MASK_GroundMask)}");
+            sb.AppendLine($"  MASK_GroundMask_Raft: {FormatLayerMask(LayerMasks.MASK_GroundMask_Raft)}");
+            sb.AppendLine($"  MASK_GroundMask_NonRaft: {FormatLayerMask(LayerMasks.MASK_GroundMask_NonRaft)}");
+            sb.AppendLine($"  MASK_Block: {FormatLayerMask(LayerMasks.MASK_Block)}");
+            int raftColLayer = LayerMask.NameToLayer("RaftCollision");
+            sb.AppendLine($"  RaftCollision layer={raftColLayer}, ignoreSelf={((raftColLayer >= 0) ? Physics.GetIgnoreLayerCollision(raftColLayer, raftColLayer).ToString() : "n/a")}");
+            if (colMgr != null && colMgr.transform.childCount > 0)
+            {
+                Transform child = colMgr.transform.GetChild(0);
+                int childLayer = child.gameObject.layer;
+                sb.AppendLine($"  ColMgr child[0]={child.name} layer={childLayer} ({LayerMask.LayerToName(childLayer)}), ignoreSelf={Physics.GetIgnoreLayerCollision(childLayer, childLayer)}");
+            }
+
+            sb.AppendLine();
+            sb.AppendLine("[Local Player Boarding]");
+            Network_Player lp = ComponentManager<Raft_Network>.Value != null
+                ? ComponentManager<Raft_Network>.Value.GetLocalPlayer()
+                : null;
+            if (lp == null)
+            {
+                sb.AppendLine("  (local player null)");
+            }
+            else
+            {
+                Transform pcPivot = lp.PersonController != null ? BoardingPatches.GetPersonLockedPivot(lp.PersonController) : null;
+                sb.AppendLine($"  parent={GetTransformPath(lp.transform.parent)}");
+                sb.AppendLine($"  PersonController.lockedPivot={GetTransformPath(pcPivot)}");
+                sb.AppendLine($"  HasRaftAsParent={(lp.PersonController != null ? lp.PersonController.HasRaftAsParent.ToString() : "n/a")}, controllerType={(lp.PersonController != null ? lp.PersonController.controllerType.ToString() : "n/a")}, LocalPlayerShipId={ShipRegistry.LocalPlayerShipId}");
+            }
+
+            sb.AppendLine();
             sb.AppendLine("[Sample Block Colliders]");
             DumpSampleFoundation(sb, 0);
             for (int i = 0; i < ships.Count; i++)
@@ -186,6 +219,22 @@ namespace MultiRaftCore.Factory
             }
 
             return outPath;
+        }
+
+        private static string FormatLayerMask(LayerMask mask)
+        {
+            int val = mask.value;
+            StringBuilder names = new StringBuilder();
+            for (int i = 0; i < 32; i++)
+            {
+                if ((val & (1 << i)) != 0)
+                {
+                    if (names.Length > 0) names.Append(", ");
+                    string name = LayerMask.LayerToName(i);
+                    names.Append(string.IsNullOrEmpty(name) ? i.ToString() : $"{name}({i})");
+                }
+            }
+            return names.Length > 0 ? names.ToString() : "(none)";
         }
 
         private static void DumpSampleFoundation(StringBuilder sb, ushort shipId)

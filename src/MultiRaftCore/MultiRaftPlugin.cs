@@ -1,0 +1,42 @@
+using BepInEx;
+using HarmonyLib;
+using MultiRaftCore.Core;
+using MultiRaftCore.Networking;
+using MultiRaftCore.UI;
+
+namespace MultiRaftCore
+{
+    [BepInPlugin(PluginInfo.Guid, PluginInfo.Name, PluginInfo.Version)]
+    public sealed class MultiRaftPlugin : BaseUnityPlugin
+    {
+        private Harmony _harmony;
+
+        private void Awake()
+        {
+            ModLog.Init(Logger);
+            MultiRaftConfig.Bind(Config);
+            ShipScope.EnsureInitialized();
+
+            _harmony = new Harmony(PluginInfo.Guid);
+            _harmony.PatchAll(typeof(MultiRaftPlugin).Assembly);
+
+            gameObject.AddComponent<MultiRaftDebugOverlay>();
+
+            ModLog.Info($"[{PluginInfo.Name}] v{PluginInfo.Version} initialized (ShipScope v2 architecture).");
+        }
+
+        private void Update()
+        {
+            MrNetTransport.Tick();
+        }
+
+        private void OnDestroy()
+        {
+            if (_harmony != null)
+            {
+                _harmony.UnpatchSelf();
+                _harmony = null;
+            }
+        }
+    }
+}

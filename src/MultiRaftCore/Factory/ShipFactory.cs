@@ -5,14 +5,16 @@ using FMODUnity;
 using HarmonyLib;
 using MultiRaftCore.Core;
 using MultiRaftCore.Networking;
+using MultiRaftCore.Patches;
 using UnityEngine;
 
 namespace MultiRaftCore.Factory
 {
     /// <summary>
-    /// M0 ShipFactory: clones the vanilla Raft rig (Raft + Rigidbody + Buoyancy + RaftBounds + RaftCollisionManager)
-    /// under an inactive holder so Awake/OnEnable are deferred until cloned state is scrubbed and ComponentManager
-    /// snapshots are protected. Supports both unified-root and split-root scene hierarchies.
+    /// M0 ShipFactory: clones the verified vanilla _SP_Raft parent 3-sibling rig
+    /// (Raft 2, RaftCollisionGame, BuoyancyScript) under an MR_Ship_&lt;id&gt; wrapper at world origin (0, 0, 0).
+    /// Host RotatePivot is detached during Raft cloning so RespawnPointBed, LockedPivot, blocks,
+    /// other guest pivots, and players/cameras are never cloned.
     /// </summary>
     public static class ShipFactory
     {
@@ -25,6 +27,8 @@ namespace MultiRaftCore.Factory
         private static readonly FieldInfo BuoyancyRaftBoundsField = AccessTools.Field(typeof(Buoyancy), "raftBounds");
         private static readonly FieldInfo BuoyancyLockedPivotField = AccessTools.Field(typeof(Buoyancy), "lockedPivot");
         private static readonly FieldInfo BuoyancyRotatePivotField = AccessTools.Field(typeof(Buoyancy), "rotatePivot");
+
+        private static readonly FieldInfo FollowTargetField = AccessTools.Field(typeof(FollowTransform), "target");
 
         private static readonly FieldInfo ColMgrBodyField = AccessTools.Field(typeof(RaftCollisionManager), "body");
         private static readonly FieldInfo ColMgrBuoyancyField = AccessTools.Field(typeof(RaftCollisionManager), "buoyancy");
@@ -64,9 +68,23 @@ namespace MultiRaftCore.Factory
             Transform hostLockedPivot = host.LockedPivot;
             if (hostLockedPivot == null)
             {
-                ModLog.Error("[ShipFactory] Host lockedPivot is null; cannot safely detach blocks during clone.");
+                ModLog.Error("[ShipFactory] Host lockedPivot is null; cannot clone guest ship.");
                 return null;
             }
+
+            GameManager gm = SingletonGeneric<GameManager>.Singleton;
+            Transform hostRotatePivot = BuoyancyRotatePivotField != null
+                ? BuoyancyRotatePivotField.GetValue(host.Buoyancy) as Transform
+                : null;
+            if (hostRotatePivot == null && gm != null)
+            {
+                hostRotatePivot = gm.buoyancyPivot;
+            }
+            if (hostRotatePivot == null)
+            {
+                hostRotatePivot = hostLockedPivot.parent;
+            }
+            float rotatePivotLocalY = hostRotatePivot != null ? hostRotatePivot.localPosition.y : -0.4f;
 
             // Snapshot global ComponentManager<T> values before activating any clone.
             Raft savedRaft = ComponentManager<Raft>.Value;
@@ -77,119 +95,93 @@ namespace MultiRaftCore.Factory
             GameObject holder = new GameObject("MR_SpawnHolder_" + shipId);
             holder.SetActive(false);
 
-            Transform origPivotParent = hostLockedPivot.parent;
-            Vector3 origPivotLocalPos = hostLockedPivot.localPosition;
-            Quaternion origPivotLocalRot = hostLockedPivot.localRotation;
-            Vector3 origPivotLocalScale = hostLockedPivot.localScale;
-            int origPivotSiblingIndex = hostLockedPivot.GetSiblingIndex();
+            GameObject shipRoot = new GameObject("MR_Ship_" + shipId);
+            shipRoot.transform.SetParent(holder.transform, false);
+            shipRoot.transform.localPosition = Vector3.zero;
+            shipRoot.transform.localRotation = Quaternion.identity;
+            shipRoot.transform.localScale = Vector3.one;
 
-            GameObject primaryCloneRoot = null;
-            List<GameObject> extraCloneRoots = new List<GameObject>();
+            GameObject cloneRaftGo = null;
+            GameObject cloneColGo = null;
+            GameObject cloneBuoyGo = null;
 
-            Raft cloneRaft = null;
-            RaftBounds cloneBounds = null;
-            RaftCollisionManager cloneColMgr = null;
-            Buoyancy cloneBuoyancy = null;
-            Rigidbody cloneBody = null;
-            Transform cloneLockedPivot = null;
+            Transform origRotateParent = hostRotatePivot != null ? hostRotatePivot.parent : null;
+            Vector3 origRotateLocalPos = hostRotatePivot != null ? hostRotatePivot.localPosition : Vector3.zero;
+            Quaternion origRotateLocalRot = hostRotatePivot != null ? hostRotatePivot.localRotation : Quaternion.identity;
+            Vector3 origRotateLocalScale = hostRotatePivot != null ? hostRotatePivot.localScale : Vector3.one;
+            int origRotateSiblingIndex = hostRotatePivot != null ? hostRotatePivot.GetSiblingIndex() : 0;
 
             try
             {
-                // Detach host lockedPivot temporarily so host blocks and players are NOT cloned.
-                hostLockedPivot.SetParent(null, true);
-
-                List<Transform> componentRoots = CollectDistinctRigRoots(host);
-                if (componentRoots.Count == 1)
+                // Detach host RotatePivot while cloning Raft 2 so RespawnPointBed, LockedPivot,
+                // host blocks, other guest pivots, and any players/cameras are NEVER cloned.
+                if (hostRotatePivot != null)
                 {
-                    // Unified-root path
-                    Transform srcRoot = componentRoots[0];
-                    primaryCloneRoot = UnityEngine.Object.Instantiate(srcRoot.gameObject, holder.transform);
-                    primaryCloneRoot.name = $"MR_Ship_{shipId}_{srcRoot.name}";
-
-                    cloneRaft = primaryCloneRoot.GetComponentInChildren<Raft>(true);
-                    cloneBounds = primaryCloneRoot.GetComponentInChildren<RaftBounds>(true);
-                    cloneColMgr = primaryCloneRoot.GetComponentInChildren<RaftCollisionManager>(true);
-                    cloneBuoyancy = primaryCloneRoot.GetComponentInChildren<Buoyancy>(true);
+                    hostRotatePivot.SetParent(null, true);
                 }
-                else
-                {
-                    // Split-root path: clone each distinct root and rewire serialized references.
-                    ModLog.Info($"[ShipFactory] Using split-root clone path ({componentRoots.Count} roots) for ship {shipId}.");
-                    for (int i = 0; i < componentRoots.Count; i++)
-                    {
-                        GameObject cloned = UnityEngine.Object.Instantiate(componentRoots[i].gameObject, holder.transform);
-                        cloned.name = $"MR_Ship_{shipId}_Part{i}_{componentRoots[i].name}";
-                        if (primaryCloneRoot == null)
-                        {
-                            primaryCloneRoot = cloned;
-                        }
-                        else
-                        {
-                            extraCloneRoots.Add(cloned);
-                        }
 
-                        if (cloneRaft == null) cloneRaft = cloned.GetComponentInChildren<Raft>(true);
-                        if (cloneBounds == null) cloneBounds = cloned.GetComponentInChildren<RaftBounds>(true);
-                        if (cloneColMgr == null) cloneColMgr = cloned.GetComponentInChildren<RaftCollisionManager>(true);
-                        if (cloneBuoyancy == null) cloneBuoyancy = cloned.GetComponentInChildren<Buoyancy>(true);
-                    }
-                }
+                cloneRaftGo = UnityEngine.Object.Instantiate(host.Raft.gameObject, shipRoot.transform);
+                cloneRaftGo.name = $"MR_Raft_{shipId}";
             }
             finally
             {
-                // Always restore host lockedPivot immediately.
-                hostLockedPivot.SetParent(origPivotParent, false);
-                hostLockedPivot.localPosition = origPivotLocalPos;
-                hostLockedPivot.localRotation = origPivotLocalRot;
-                hostLockedPivot.localScale = origPivotLocalScale;
-                hostLockedPivot.SetSiblingIndex(origPivotSiblingIndex);
+                if (hostRotatePivot != null)
+                {
+                    hostRotatePivot.SetParent(origRotateParent, false);
+                    hostRotatePivot.localPosition = origRotateLocalPos;
+                    hostRotatePivot.localRotation = origRotateLocalRot;
+                    hostRotatePivot.localScale = origRotateLocalScale;
+                    hostRotatePivot.SetSiblingIndex(origRotateSiblingIndex);
+                }
             }
 
-            if (cloneRaft == null || cloneBounds == null || cloneColMgr == null || cloneBuoyancy == null)
+            // Clone RaftCollisionGame sibling and BuoyancyScript sibling independently.
+            cloneColGo = UnityEngine.Object.Instantiate(host.CollisionManager.gameObject, shipRoot.transform);
+            cloneColGo.name = $"MR_RaftCollision_{shipId}";
+
+            cloneBuoyGo = UnityEngine.Object.Instantiate(host.Buoyancy.gameObject, shipRoot.transform);
+            cloneBuoyGo.name = $"MR_Buoyancy_{shipId}";
+
+            Raft cloneRaft = cloneRaftGo.GetComponent<Raft>();
+            RaftCollisionManager cloneColMgr = cloneColGo.GetComponent<RaftCollisionManager>();
+            Rigidbody cloneBody = cloneColGo.GetComponent<Rigidbody>();
+            Buoyancy cloneBuoyancy = cloneBuoyGo.GetComponent<Buoyancy>();
+
+            if (cloneRaft == null || cloneColMgr == null || cloneBody == null || cloneBuoyancy == null)
             {
-                ModLog.Error($"[ShipFactory] Cloned rig missing core component (raft={cloneRaft != null}, bounds={cloneBounds != null}, colMgr={cloneColMgr != null}, buoy={cloneBuoyancy != null}).");
+                ModLog.Error($"[ShipFactory] Cloned rig missing core component (raft={cloneRaft != null}, colMgr={cloneColMgr != null}, body={cloneBody != null}, buoy={cloneBuoyancy != null}).");
                 UnityEngine.Object.Destroy(holder);
                 return null;
             }
 
-            cloneBody = cloneColMgr.GetComponent<Rigidbody>();
-            if (cloneBody == null && RaftBodyField != null)
+            // Strip singleton/host-only components from cloned Raft object.
+            DestroyAllComponents<RaftVelocityManager>(cloneRaftGo);
+            DestroyAllComponents<RaftWeightManager>(cloneRaftGo);
+            DestroyAllComponents<RaftTrail>(cloneRaftGo);
+            DestroyAllComponents<BlockCollisionConsolidator>(shipRoot);
+
+            // Ensure Raft.eventEmitter_idle belongs to this clone (not host's emitter).
+            StudioEventEmitter srcEmitter = RaftIdleEmitterField != null
+                ? RaftIdleEmitterField.GetValue(cloneRaft) as StudioEventEmitter
+                : null;
+            if (srcEmitter != null && !srcEmitter.transform.IsChildOf(cloneRaftGo.transform))
             {
-                cloneBody = RaftBodyField.GetValue(cloneRaft) as Rigidbody;
+                GameObject emitterCloneGo = UnityEngine.Object.Instantiate(srcEmitter.gameObject, cloneRaftGo.transform);
+                emitterCloneGo.name = $"MR_IdleEmitter_{shipId}";
+                emitterCloneGo.transform.localPosition = Vector3.zero;
+                emitterCloneGo.transform.localRotation = Quaternion.identity;
+                StudioEventEmitter clonedEmitter = emitterCloneGo.GetComponent<StudioEventEmitter>();
+                if (RaftIdleEmitterField != null)
+                {
+                    RaftIdleEmitterField.SetValue(cloneRaft, clonedEmitter);
+                }
             }
-            if (cloneBody == null)
+            else if (srcEmitter != null)
             {
-                cloneBody = primaryCloneRoot.GetComponentInChildren<Rigidbody>(true);
+                srcEmitter.transform.localPosition = Vector3.zero;
             }
 
-            // Rewire cross-references (essential for split-root layouts, harmless for unified-root).
-            if (RaftBodyField != null) RaftBodyField.SetValue(cloneRaft, cloneBody);
-            if (RaftBuoyancyField != null) RaftBuoyancyField.SetValue(cloneRaft, cloneBuoyancy);
-            if (ColMgrBodyField != null) ColMgrBodyField.SetValue(cloneColMgr, cloneBody);
-            if (ColMgrBuoyancyField != null) ColMgrBuoyancyField.SetValue(cloneColMgr, cloneBuoyancy);
-            if (ColMgrBoundsField != null) ColMgrBoundsField.SetValue(cloneColMgr, cloneBounds);
-            if (BuoyancyRaftBoundsField != null) BuoyancyRaftBoundsField.SetValue(cloneBuoyancy, cloneBounds);
-
-            // Scrub cloned consolidators so guest blocks retain their own colliders.
-            BlockCollisionConsolidator[] clonedConsolidators = holder.GetComponentsInChildren<BlockCollisionConsolidator>(true);
-            for (int i = 0; i < clonedConsolidators.Length; i++)
-            {
-                UnityEngine.Object.DestroyImmediate(clonedConsolidators[i]);
-            }
-            cloneRaft.blockCollisionConsolidator = null;
-
-            // Scrub cloned RaftBounds walkable blocks list.
-            if (cloneBounds.walkableBlocks != null)
-            {
-                cloneBounds.walkableBlocks.Clear();
-            }
-            else
-            {
-                cloneBounds.walkableBlocks = new List<Block>();
-            }
-            cloneBounds.FoundationCount = 0;
-
-            // Destroy cloned pooled BoxCollider children under RaftCollisionManager and clear private lists.
+            // Scrub any stray children cloned under RaftCollisionGame and clear its private lists.
             for (int i = cloneColMgr.transform.childCount - 1; i >= 0; i--)
             {
                 Transform child = cloneColMgr.transform.GetChild(i);
@@ -201,45 +193,62 @@ namespace MultiRaftCore.Factory
             ClearPrivateList<Vector3>(ColMgrBlocksListField, cloneColMgr);
             ClearPrivateList<BoxCollider>(ColMgrCollidersListField, cloneColMgr);
 
-            // Create a clean empty lockedPivot under cloneBuoyancy.rotatePivot.
-            Transform rotatePivot = BuoyancyRotatePivotField != null
-                ? BuoyancyRotatePivotField.GetValue(cloneBuoyancy) as Transform
-                : cloneBuoyancy.transform;
-            if (rotatePivot == null)
-            {
-                rotatePivot = cloneBuoyancy.transform;
-            }
+            // Build fresh RotatePivot -> MR_LockedPivot_<id> (BakedBlocks) -> Bounds (MapIgnore, fresh RaftBounds).
+            GameObject cloneRotatePivotGo = new GameObject("RotatePivot");
+            Transform cloneRotatePivot = cloneRotatePivotGo.transform;
+            cloneRotatePivot.SetParent(cloneRaft.transform, false);
+            cloneRotatePivot.localPosition = new Vector3(0f, rotatePivotLocalY, 0f);
+            cloneRotatePivot.localRotation = Quaternion.identity;
+            cloneRotatePivot.localScale = Vector3.one;
 
-            // Remove any stray cloned lockedPivot placeholder that wasn't the detached host pivot.
-            Transform existingClonedPivot = BuoyancyLockedPivotField != null
-                ? BuoyancyLockedPivotField.GetValue(cloneBuoyancy) as Transform
-                : null;
-            if (existingClonedPivot != null && existingClonedPivot != hostLockedPivot
-                && existingClonedPivot.IsChildOf(holder.transform))
-            {
-                UnityEngine.Object.DestroyImmediate(existingClonedPivot.gameObject);
-            }
-
-            GameObject pivotGo = new GameObject("MR_LockedPivot_" + shipId);
-            cloneLockedPivot = pivotGo.transform;
-            cloneLockedPivot.SetParent(rotatePivot, false);
+            GameObject cloneLockedPivotGo = new GameObject("MR_LockedPivot_" + shipId);
+            cloneLockedPivotGo.layer = hostLockedPivot.gameObject.layer;
+            Transform cloneLockedPivot = cloneLockedPivotGo.transform;
+            cloneLockedPivot.SetParent(cloneRotatePivot, false);
             cloneLockedPivot.localPosition = Vector3.zero;
             cloneLockedPivot.localRotation = Quaternion.identity;
             cloneLockedPivot.localScale = Vector3.one;
 
-            if (BuoyancyLockedPivotField != null) BuoyancyLockedPivotField.SetValue(cloneBuoyancy, cloneLockedPivot);
-            if (ColMgrBlockParentField != null) ColMgrBlockParentField.SetValue(cloneColMgr, cloneLockedPivot);
+            GameObject cloneBoundsGo = new GameObject("Bounds");
+            cloneBoundsGo.layer = host.RaftBounds.gameObject.layer;
+            cloneBoundsGo.transform.SetParent(cloneLockedPivot, false);
+            cloneBoundsGo.transform.localPosition = Vector3.zero;
+            cloneBoundsGo.transform.localRotation = Quaternion.identity;
+            cloneBoundsGo.transform.localScale = Vector3.one;
+            RaftBounds cloneBounds = cloneBoundsGo.AddComponent<RaftBounds>();
 
+            // Rewire all serialized cross-references to the clone's own components.
+            if (RaftBodyField != null) RaftBodyField.SetValue(cloneRaft, cloneBody);
+            if (RaftBuoyancyField != null) RaftBuoyancyField.SetValue(cloneRaft, cloneBuoyancy);
+            cloneRaft.blockCollisionConsolidator = null;
             cloneRaft.remoteAnchors = new List<Anchor_Stationary>();
 
-            // Attach ShipMarker to every key transform so GetShip(Transform) resolves cleanly from any child.
-            ShipRegistry.AttachMarker(cloneLockedPivot, shipId);
+            if (ColMgrBodyField != null) ColMgrBodyField.SetValue(cloneColMgr, cloneBody);
+            if (ColMgrBuoyancyField != null) ColMgrBuoyancyField.SetValue(cloneColMgr, cloneBuoyancy);
+            if (ColMgrBoundsField != null) ColMgrBoundsField.SetValue(cloneColMgr, cloneBounds);
+            if (ColMgrBlockParentField != null) ColMgrBlockParentField.SetValue(cloneColMgr, cloneLockedPivot);
+
+            if (BuoyancyRaftBoundsField != null) BuoyancyRaftBoundsField.SetValue(cloneBuoyancy, cloneBounds);
+            if (BuoyancyLockedPivotField != null) BuoyancyLockedPivotField.SetValue(cloneBuoyancy, cloneLockedPivot);
+            if (BuoyancyRotatePivotField != null) BuoyancyRotatePivotField.SetValue(cloneBuoyancy, cloneRotatePivot);
+
+            // Rewire FollowTransform on BuoyancyScript to track THIS ship's Raft transform!
+            FollowTransform follow = cloneBuoyGo.GetComponent<FollowTransform>();
+            if (follow != null && FollowTargetField != null)
+            {
+                FollowTargetField.SetValue(follow, cloneRaft.transform);
+            }
+
+            // Attach ShipMarker to every key transform so GetShip(Transform) resolves cleanly.
+            ShipRegistry.AttachMarker(shipRoot.transform, shipId);
             ShipRegistry.AttachMarker(cloneRaft.transform, shipId);
+            ShipRegistry.AttachMarker(cloneRotatePivot, shipId);
+            ShipRegistry.AttachMarker(cloneLockedPivot, shipId);
             ShipRegistry.AttachMarker(cloneBounds.transform, shipId);
             ShipRegistry.AttachMarker(cloneColMgr.transform, shipId);
             ShipRegistry.AttachMarker(cloneBuoyancy.transform, shipId);
 
-            // Prepare isolated ShipState (Consolidator deliberately null so guest blocks keep colliders).
+            // Prepare isolated ShipState (Consolidator deliberately null so guest blocks keep own colliders).
             ShipState state = new ShipState
             {
                 LockedBuildPivot = cloneLockedPivot,
@@ -264,7 +273,7 @@ namespace MultiRaftCore.Factory
 
             ShipInstance ship = new ShipInstance(shipId, ownerSteamId, factionId, state)
             {
-                RootObject = primaryCloneRoot,
+                RootObject = shipRoot,
                 Raft = cloneRaft,
                 Body = cloneBody,
                 Buoyancy = cloneBuoyancy,
@@ -272,53 +281,37 @@ namespace MultiRaftCore.Factory
                 CollisionManager = cloneColMgr,
                 LockedPivot = cloneLockedPivot
             };
-            ship.ExtraOwnedRoots.AddRange(extraCloneRoots);
 
             // Register BEFORE activation so Awake/OnEnable hooks see the correct shipId.
             ShipRegistry.RegisterShip(ship);
 
             Quaternion rot = Quaternion.Euler(0f, rotY, 0f);
-            Vector3 flatPos = new Vector3(worldPos.x, 0f, worldPos.z);
+            Vector3 raftPos = new Vector3(worldPos.x, 0.4f, worldPos.z);
+            Vector3 bodyPos = new Vector3(worldPos.x, 0.33f, worldPos.z);
+            Vector3 buoyPos = new Vector3(worldPos.x, 0f, worldPos.z);
 
             try
             {
-                // Unparent clones from inactive holder -> triggers Awake/OnEnable.
-                primaryCloneRoot.transform.SetParent(null, false);
-                for (int i = 0; i < extraCloneRoots.Count; i++)
-                {
-                    extraCloneRoots[i].transform.SetParent(null, false);
-                }
-
-                // Place ship at desired world position and rotation.
-                cloneRaft.transform.SetPositionAndRotation(flatPos, rot);
-                if (cloneBody != null)
-                {
-                    cloneBody.transform.SetPositionAndRotation(flatPos, rot);
-                    cloneBody.velocity = Vector3.zero;
-                    cloneBody.angularVelocity = Vector3.zero;
-                }
-                cloneBounds.transform.SetPositionAndRotation(flatPos, rot);
-                if (!cloneBuoyancy.transform.IsChildOf(cloneRaft.transform) &&
-                    (cloneBody == null || !cloneBuoyancy.transform.IsChildOf(cloneBody.transform)))
-                {
-                    cloneBuoyancy.transform.SetPositionAndRotation(flatPos, rot);
-                }
-                rotatePivot.SetPositionAndRotation(flatPos, rot);
+                // Place children BEFORE unparenting so Awake/OnEnable observe final world positions.
+                shipRoot.transform.SetPositionAndRotation(Vector3.zero, Quaternion.identity);
+                cloneRaft.transform.SetPositionAndRotation(raftPos, rot);
+                cloneBody.transform.SetPositionAndRotation(bodyPos, rot);
+                cloneBuoyancy.transform.SetPositionAndRotation(buoyPos, rot);
+                cloneRotatePivot.localPosition = new Vector3(0f, rotatePivotLocalY, 0f);
+                cloneRotatePivot.localRotation = Quaternion.identity;
                 cloneLockedPivot.localPosition = Vector3.zero;
                 cloneLockedPivot.localRotation = Quaternion.identity;
+                cloneBounds.transform.localPosition = Vector3.zero;
 
-                if (RaftAnchorPosField != null) RaftAnchorPosField.SetValue(cloneRaft, flatPos);
-                if (RaftNetworkPosField != null) RaftNetworkPosField.SetValue(cloneRaft, flatPos);
+                if (RaftAnchorPosField != null) RaftAnchorPosField.SetValue(cloneRaft, raftPos);
+                if (RaftNetworkPosField != null) RaftNetworkPosField.SetValue(cloneRaft, raftPos);
 
-                // Keep idle emitter attached to guest ship transform instead of hijacking local player audio.
-                StudioEventEmitter emitter = RaftIdleEmitterField != null
-                    ? RaftIdleEmitterField.GetValue(cloneRaft) as StudioEventEmitter
-                    : null;
-                if (emitter != null)
-                {
-                    emitter.transform.SetParent(cloneRaft.transform, false);
-                    emitter.transform.localPosition = Vector3.zero;
-                }
+                // Unparent wrapper to scene root (stays at world 0,0,0) -> triggers Awake/OnEnable on clones.
+                shipRoot.transform.SetParent(null, false);
+                shipRoot.transform.SetPositionAndRotation(Vector3.zero, Quaternion.identity);
+
+                cloneBody.velocity = Vector3.zero;
+                cloneBody.angularVelocity = Vector3.zero;
             }
             finally
             {
@@ -332,7 +325,7 @@ namespace MultiRaftCore.Factory
 
             ship.LastMotorRecalcRotation = cloneRaft.transform.rotation;
 
-            ModLog.Info($"[ShipFactory] Spawned guest ship {shipId} at ({flatPos.x:F1}, {flatPos.z:F1}) rotY={rotY:F1}");
+            ModLog.Info($"[ShipFactory] Spawned guest ship {shipId} at ({worldPos.x:F1}, {worldPos.z:F1}) rotY={rotY:F1}");
 
             if (spawnStarter4x4 && Raft_Network.IsHost)
             {
@@ -426,10 +419,7 @@ namespace MultiRaftCore.Factory
                     {
                         ship.RaftBounds.Initialize();
                     }
-                    if (ship.CollisionManager != null)
-                    {
-                        ship.CollisionManager.Initialize();
-                    }
+                    Physics.SyncTransforms();
                 }
                 finally
                 {
@@ -438,99 +428,90 @@ namespace MultiRaftCore.Factory
             }
         }
 
-        private static List<Transform> CollectDistinctRigRoots(ShipInstance host)
+        public static int DestroyAllGuestShips()
         {
-            List<Transform> candidates = new List<Transform>();
-            AddIfValid(candidates, host.Raft != null ? host.Raft.transform : null);
-            AddIfValid(candidates, host.CollisionManager != null ? host.CollisionManager.transform : null);
-            AddIfValid(candidates, host.RaftBounds != null ? host.RaftBounds.transform : null);
-            AddIfValid(candidates, host.Buoyancy != null ? host.Buoyancy.transform : null);
-
-            // Try to find the lowest common non-manager ancestor if all components share a root.
-            if (candidates.Count > 1)
+            List<ShipInstance> guests = ShipRegistry.GetGuestShipsSnapshot();
+            if (guests.Count == 0)
             {
-                Transform lca = FindLowestCommonAncestor(candidates);
-                if (lca != null && lca.GetComponent<GameManager>() == null)
-                {
-                    return new List<Transform> { lca };
-                }
+                return 0;
             }
 
-            // Otherwise keep the top-most non-manager roots that aren't ancestors of each other.
-            List<Transform> distinct = new List<Transform>();
-            for (int i = 0; i < candidates.Count; i++)
+            ShipInstance host = ShipRegistry.EnsureHostShip();
+            Transform hostPivot = host != null ? host.LockedPivot : null;
+
+            // Safely unparent any local/remote players standing on guest ships.
+            Network_Player[] allPlayers = UnityEngine.Object.FindObjectsOfType<Network_Player>();
+            if (allPlayers != null)
             {
-                Transform t = candidates[i];
-                bool covered = false;
-                for (int j = 0; j < distinct.Count; j++)
+                for (int i = 0; i < allPlayers.Length; i++)
                 {
-                    if (t == distinct[j] || t.IsChildOf(distinct[j]))
+                    Network_Player p = allPlayers[i];
+                    if (p == null) continue;
+                    ushort pShip = ShipRegistry.GetShipId(p.transform);
+                    if (pShip != 0)
                     {
-                        covered = true;
-                        break;
-                    }
-                    if (distinct[j].IsChildOf(t))
-                    {
-                        distinct[j] = t;
-                        covered = true;
-                        break;
+                        p.transform.SetParent(null, true);
+                        if (p.PersonController != null && hostPivot != null)
+                        {
+                            BoardingPatches.SetPersonLockedPivot(p.PersonController, hostPivot);
+                        }
+                        if (p.IsLocalPlayer)
+                        {
+                            ShipRegistry.LocalPlayerShipId = 0;
+                        }
+                        ShipRegistry.SetPlayerShip(p.steamID.Id, 0);
                     }
                 }
-                if (!covered)
-                {
-                    distinct.Add(t);
-                }
             }
-            return distinct;
-        }
 
-        private static void AddIfValid(List<Transform> list, Transform t)
-        {
-            if (t != null && !list.Contains(t))
+            // Destroy blocks belonging to guest ships and prune placedBlocks.
+            List<Block> placed = BlockCreator.GetPlacedBlocks();
+            if (placed != null)
             {
-                list.Add(t);
-            }
-        }
-
-        private static Transform FindLowestCommonAncestor(List<Transform> transforms)
-        {
-            if (transforms.Count == 0)
-            {
-                return null;
-            }
-            List<Transform> chain = GetAncestorChain(transforms[0]);
-            for (int i = 1; i < transforms.Count; i++)
-            {
-                Transform cur = transforms[i];
-                Transform match = null;
-                while (cur != null)
+                for (int i = placed.Count - 1; i >= 0; i--)
                 {
-                    if (chain.Contains(cur))
+                    Block b = placed[i];
+                    if (b == null)
                     {
-                        match = cur;
-                        break;
+                        placed.RemoveAt(i);
+                        continue;
                     }
-                    cur = cur.parent;
+                    ushort bShip = ShipRegistry.GetShipId(b.transform);
+                    if (bShip == 0)
+                    {
+                        bShip = ShipRegistry.LookupBlockShipId(b.ObjectIndex);
+                    }
+                    if (bShip != 0)
+                    {
+                        if (b.networkedBehaviour != null)
+                        {
+                            NetworkUpdateManager.RemoveBehaviour(b.networkedBehaviour);
+                        }
+                        ShipRegistry.RemoveBlockShip(b.ObjectIndex);
+                        placed.RemoveAt(i);
+                        UnityEngine.Object.Destroy(b.gameObject);
+                    }
                 }
-                if (match == null)
-                {
-                    return null;
-                }
-                int idx = chain.IndexOf(match);
-                chain.RemoveRange(0, idx);
             }
-            return chain.Count > 0 ? chain[0] : null;
+
+            int removed = guests.Count;
+            ShipRegistry.ClearAll(destroyGuestObjects: true);
+            ShipRegistry.EnsureHostShip();
+            ModLog.Info($"[ShipFactory] Destroyed {removed} guest ship(s).");
+            return removed;
         }
 
-        private static List<Transform> GetAncestorChain(Transform t)
+        private static void DestroyAllComponents<T>(GameObject root) where T : Component
         {
-            List<Transform> chain = new List<Transform>();
-            while (t != null)
+            if (root == null) return;
+            T[] comps = root.GetComponentsInChildren<T>(true);
+            for (int i = 0; i < comps.Length; i++)
             {
-                chain.Add(t);
-                t = t.parent;
+                if (comps[i] != null)
+                {
+                    UnityEngine.Object.DestroyImmediate(comps[i]);
+                }
             }
-            return chain;
         }
 
         private static void ClearPrivateList<T>(FieldInfo field, object instance)

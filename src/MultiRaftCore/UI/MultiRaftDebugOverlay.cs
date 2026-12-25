@@ -46,6 +46,20 @@ namespace MultiRaftCore.UI
             {
                 SpawnGuestShip(withStarter4x4: false);
             }
+            if (GUILayout.Button("Clear Guest Ships", GUILayout.Height(26f)))
+            {
+                if (Raft_Network.IsHost)
+                {
+                    int removed = ShipFactory.DestroyAllGuestShips();
+                    MrNetTransport.BroadcastShipTable();
+                    MrNetTransport.BroadcastIndexMap();
+                    _statusMessage = $"Cleared {removed} guest ship(s).";
+                }
+                else
+                {
+                    _statusMessage = "Only host can clear guest ships.";
+                }
+            }
             if (GUILayout.Button("Sync Now", GUILayout.Height(26f)))
             {
                 if (Raft_Network.IsHost)

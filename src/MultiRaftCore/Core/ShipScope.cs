@@ -17,11 +17,6 @@ namespace MultiRaftCore.Core
         {
             public AccessTools.FieldRef<Transform> LockedBuildPivot;
 
-            public AccessTools.FieldRef<Raft> ComponentRaft;
-            public AccessTools.FieldRef<RaftBounds> ComponentRaftBounds;
-            public AccessTools.FieldRef<RaftCollisionManager> ComponentRaftCollisionManager;
-            public AccessTools.FieldRef<BlockCollisionConsolidator> ComponentBlockCollisionConsolidator;
-
             public AccessTools.FieldRef<List<SteeringWheel>> SteeringWheels;
             public AccessTools.FieldRef<List<MotorWheel>> Motors;
             public AccessTools.FieldRef<Raft> VelocityManagerRaft;
@@ -63,11 +58,6 @@ namespace MultiRaftCore.Core
                 {
                     LockedBuildPivot = Bind<Transform>(typeof(BlockCreator), "lockedBuildPivot"),
 
-                    ComponentRaft = Bind<Raft>(typeof(ComponentManager<Raft>), "Value"),
-                    ComponentRaftBounds = Bind<RaftBounds>(typeof(ComponentManager<RaftBounds>), "Value"),
-                    ComponentRaftCollisionManager = Bind<RaftCollisionManager>(typeof(ComponentManager<RaftCollisionManager>), "Value"),
-                    ComponentBlockCollisionConsolidator = Bind<BlockCollisionConsolidator>(typeof(ComponentManager<BlockCollisionConsolidator>), "Value"),
-
                     SteeringWheels = Bind<List<SteeringWheel>>(typeof(RaftVelocityManager), "steeringWheels"),
                     Motors = Bind<List<MotorWheel>>(typeof(RaftVelocityManager), "motors"),
                     VelocityManagerRaft = Bind<Raft>(typeof(RaftVelocityManager), "raft"),
@@ -100,10 +90,10 @@ namespace MultiRaftCore.Core
             {
                 ShipState s = new ShipState();
                 if (_b.LockedBuildPivot != null) s.LockedBuildPivot = _b.LockedBuildPivot();
-                if (_b.ComponentRaft != null) s.Raft = _b.ComponentRaft();
-                if (_b.ComponentRaftBounds != null) s.RaftBounds = _b.ComponentRaftBounds();
-                if (_b.ComponentRaftCollisionManager != null) s.RaftCollisionManager = _b.ComponentRaftCollisionManager();
-                if (_b.ComponentBlockCollisionConsolidator != null) s.BlockCollisionConsolidator = _b.ComponentBlockCollisionConsolidator();
+                s.Raft = ComponentManager<Raft>.Value;
+                s.RaftBounds = ComponentManager<RaftBounds>.Value;
+                s.RaftCollisionManager = ComponentManager<RaftCollisionManager>.Value;
+                s.BlockCollisionConsolidator = ComponentManager<BlockCollisionConsolidator>.Value;
                 if (_b.SteeringWheels != null) s.SteeringWheels = _b.SteeringWheels();
                 if (_b.Motors != null) s.Motors = _b.Motors();
                 if (_b.VelocityManagerRaft != null) s.VelocityManagerRaft = _b.VelocityManagerRaft();
@@ -123,10 +113,10 @@ namespace MultiRaftCore.Core
             public void ApplyGlobals(ShipState s)
             {
                 if (_b.LockedBuildPivot != null) _b.LockedBuildPivot() = s.LockedBuildPivot;
-                if (_b.ComponentRaft != null) _b.ComponentRaft() = s.Raft;
-                if (_b.ComponentRaftBounds != null) _b.ComponentRaftBounds() = s.RaftBounds;
-                if (_b.ComponentRaftCollisionManager != null) _b.ComponentRaftCollisionManager() = s.RaftCollisionManager;
-                if (_b.ComponentBlockCollisionConsolidator != null) _b.ComponentBlockCollisionConsolidator() = s.BlockCollisionConsolidator;
+                ComponentManager<Raft>.Value = s.Raft;
+                ComponentManager<RaftBounds>.Value = s.RaftBounds;
+                ComponentManager<RaftCollisionManager>.Value = s.RaftCollisionManager;
+                ComponentManager<BlockCollisionConsolidator>.Value = s.BlockCollisionConsolidator;
                 if (_b.SteeringWheels != null) _b.SteeringWheels() = s.SteeringWheels ?? new List<SteeringWheel>();
                 if (_b.Motors != null) _b.Motors() = s.Motors ?? new List<MotorWheel>();
                 if (_b.VelocityManagerRaft != null) _b.VelocityManagerRaft() = s.VelocityManagerRaft;

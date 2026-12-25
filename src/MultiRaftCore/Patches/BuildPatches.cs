@@ -166,6 +166,31 @@ namespace MultiRaftCore.Patches
             {
                 ShipRegistry.RegisterBlockShip(__result.ObjectIndex, __state.ShipId);
             }
+
+            if (__result != null && __state.ShipId != 0)
+            {
+                if (__result.blockColliders != null)
+                {
+                    for (int i = 0; i < __result.blockColliders.Length; i++)
+                    {
+                        if (__result.blockColliders[i] != null)
+                        {
+                            __result.blockColliders[i].enabled = true;
+                        }
+                    }
+                }
+                if (__result.onoffColliders != null)
+                {
+                    for (int i = 0; i < __result.onoffColliders.Length; i++)
+                    {
+                        if (__result.onoffColliders[i] != null)
+                        {
+                            __result.onoffColliders[i].enabled = true;
+                        }
+                    }
+                }
+                Physics.SyncTransforms();
+            }
         }
 
         [HarmonyPatch(typeof(BlockCreator), nameof(BlockCreator.CreateBlock))]

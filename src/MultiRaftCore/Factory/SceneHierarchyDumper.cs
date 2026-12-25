@@ -1,7 +1,10 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
+using System.Reflection;
 using System.Text;
 using BepInEx;
+using FMODUnity;
 using HarmonyLib;
 using MultiRaftCore.Core;
 using UnityEngine;
@@ -54,11 +57,24 @@ namespace MultiRaftCore.Factory
             AppendRef(sb, "BlockCollisionConsolidator", consol != null ? consol.transform : null);
 
             sb.AppendLine();
+            sb.AppendLine("[GameMode]");
+            SO_GameModeValue gmVal = GameModeValueManager.GetCurrentGameModeValue();
+            if (gmVal == null)
+            {
+                sb.AppendLine("  (null)");
+            }
+            else
+            {
+                sb.AppendLine($"  gameMode={gmVal.gameMode}, isRaftAlwaysAnchored={gmVal.raftSpecificVariables.isRaftAlwaysAnchored}, handleRaftCollision={gmVal.raftSpecificVariables.handleRaftCollision}, usesBuoyancy={gmVal.raftSpecificVariables.usesBuoyancy}");
+            }
+
+            sb.AppendLine();
             sb.AppendLine("[Serialized Field Targets]");
             if (raft != null)
             {
                 AppendFieldRef<Raft, Rigidbody>(sb, raft, "body", r => r != null ? r.transform : null);
                 AppendFieldRef<Raft, Buoyancy>(sb, raft, "buoyancy", b => b != null ? b.transform : null);
+                AppendFieldRef<Raft, StudioEventEmitter>(sb, raft, "eventEmitter_idle", e => e != null ? e.transform : null);
                 AppendRef(sb, "Raft.blockCollisionConsolidator", raft.blockCollisionConsolidator != null ? raft.blockCollisionConsolidator.transform : null);
             }
             if (colMgr != null)
@@ -79,6 +95,50 @@ namespace MultiRaftCore.Factory
                 AppendFieldRef<Buoyancy, Transform>(sb, buoy, "pointT", t => t);
                 AppendFieldRef<Buoyancy, Transform>(sb, buoy, "pointB", t => t);
                 AppendFieldRef<Buoyancy, Transform>(sb, buoy, "pointC", t => t);
+                FollowTransform ft = buoy.GetComponent<FollowTransform>();
+                if (ft != null)
+                {
+                    AppendFieldRef<FollowTransform, Transform>(sb, ft, "target", t => t);
+                }
+            }
+
+            sb.AppendLine();
+            sb.AppendLine("[MultiRaftCore Active Ships]");
+            FieldInfo colBlocksField = AccessTools.Field(typeof(RaftCollisionManager), "blocks");
+            FieldInfo buoyRotPivotField = AccessTools.Field(typeof(Buoyancy), "rotatePivot");
+            List<ShipInstance> ships = ShipRegistry.GetAllShipsSnapshot();
+            for (int i = 0; i < ships.Count; i++)
+            {
+                ShipInstance s = ships[i];
+                FollowTransform sFt = s.Buoyancy != null ? s.Buoyancy.GetComponent<FollowTransform>() : null;
+                Transform sFollowTarget = sFt != null ? AccessTools.Field(typeof(FollowTransform), "target")?.GetValue(sFt) as Transform : null;
+                Transform sRotPivot = s.Buoyancy != null && buoyRotPivotField != null ? buoyRotPivotField.GetValue(s.Buoyancy) as Transform : null;
+                int cmBlocks = -1;
+                if (s.CollisionManager != null && colBlocksField != null)
+                {
+                    List<Vector3> bl = colBlocksField.GetValue(s.CollisionManager) as List<Vector3>;
+                    cmBlocks = bl != null ? bl.Count : 0;
+                }
+                sb.AppendLine($"  Ship #{s.ShipId} (host={s.IsHostShip}): root={GetTransformPath(s.RootObject != null ? s.RootObject.transform : null)}");
+                sb.AppendLine($"    Raft={GetTransformPath(s.Raft != null ? s.Raft.transform : null)}");
+                sb.AppendLine($"    Body={GetTransformPath(s.Body != null ? s.Body.transform : null)}");
+                sb.AppendLine($"    Buoyancy={GetTransformPath(s.Buoyancy != null ? s.Buoyancy.transform : null)} | FollowTarget={GetTransformPath(sFollowTarget)}");
+                sb.AppendLine($"    RotatePivot={GetTransformPath(sRotPivot)}");
+                sb.AppendLine($"    LockedPivot={GetTransformPath(s.LockedPivot)}");
+                sb.AppendLine($"    Bounds: walkable={(s.RaftBounds != null ? s.RaftBounds.WalkableBlocksCount : -1)}, foundations={(s.RaftBounds != null ? s.RaftBounds.FoundationCount : -1)}");
+                sb.AppendLine($"    ColMgr: children={(s.CollisionManager != null ? s.CollisionManager.transform.childCount : -1)}, gridBlocks={cmBlocks}");
+            }
+
+            sb.AppendLine();
+            sb.AppendLine("[Sample Block Colliders]");
+            DumpSampleFoundation(sb, 0);
+            for (int i = 0; i < ships.Count; i++)
+            {
+                if (ships[i].ShipId != 0)
+                {
+                    DumpSampleFoundation(sb, ships[i].ShipId);
+                    break;
+                }
             }
 
             sb.AppendLine();
@@ -126,6 +186,41 @@ namespace MultiRaftCore.Factory
             }
 
             return outPath;
+        }
+
+        private static void DumpSampleFoundation(StringBuilder sb, ushort shipId)
+        {
+            List<Block> placed = BlockCreator.GetPlacedBlocks();
+            if (placed == null)
+            {
+                sb.AppendLine($"  Ship #{shipId}: placedBlocks is null");
+                return;
+            }
+            Block sample = null;
+            for (int i = 0; i < placed.Count; i++)
+            {
+                Block b = placed[i];
+                if (b == null || b.buildableItem == null) continue;
+                if (ShipRegistry.GetShipId(b.transform) != shipId) continue;
+                if (b.buildableItem.UniqueName == "Block_Foundation")
+                {
+                    sample = b;
+                    break;
+                }
+            }
+            if (sample == null)
+            {
+                sb.AppendLine($"  Ship #{shipId}: no Block_Foundation found");
+                return;
+            }
+            sb.AppendLine($"  Ship #{shipId} sample={sample.name} pos={sample.transform.position} blockColliders={(sample.blockColliders != null ? sample.blockColliders.Length : -1)} onoffColliders={(sample.onoffColliders != null ? sample.onoffColliders.Length : -1)}");
+            Collider[] cols = sample.GetComponentsInChildren<Collider>(true);
+            for (int i = 0; i < cols.Length; i++)
+            {
+                Collider c = cols[i];
+                if (c == null) continue;
+                sb.AppendLine($"    - {c.name} type={c.GetType().Name} enabled={c.enabled} isTrigger={c.isTrigger} layer={LayerMask.LayerToName(c.gameObject.layer)} center={c.bounds.center} size={c.bounds.size}");
+            }
         }
 
         private static void AppendRef(StringBuilder sb, string label, Transform t)

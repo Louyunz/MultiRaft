@@ -70,7 +70,9 @@ namespace MultiRaftCore.UI
                 }
                 else
                 {
-                    _statusMessage = "Only host can broadcast sync.";
+                    _statusMessage = MrNetTransport.RequestSyncFromHost()
+                        ? "Requested sync from host."
+                        : "ChatManager not ready yet.";
                 }
             }
             GUILayout.EndHorizontal();

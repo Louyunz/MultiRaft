@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using HarmonyLib;
 using MultiRaftCore.Core;
 using MultiRaftCore.Networking;
@@ -6,7 +7,7 @@ namespace MultiRaftCore.Patches
 {
     /// <summary>
     /// M1 &amp; M3: Intercepts MRNET chat packets, broadcasts guest ship poses at Network_Host.Serialize_Update cadence,
-    /// and sends ship table + index map ahead of vanilla world state for joining clients.
+    /// and injects ship table + index map + player ship assignments into GetWorld() for joining clients.
     /// </summary>
     [HarmonyPatch]
     internal static class NetworkingPatches
@@ -40,13 +41,13 @@ namespace MultiRaftCore.Patches
             }
         }
 
-        [HarmonyPatch(typeof(Raft_Network), "SendWorld")]
-        [HarmonyPrefix]
-        private static void RaftNetwork_SendWorld_Prefix(Network_UserId id)
+        [HarmonyPatch(typeof(Raft_Network), "GetWorld")]
+        [HarmonyPostfix]
+        private static void RaftNetwork_GetWorld_Postfix(ref List<Message> __result)
         {
-            if (Raft_Network.IsHost && ShipRegistry.ShipCount > 1)
+            if (Raft_Network.IsHost && ShipRegistry.ShipCount > 1 && __result != null)
             {
-                MrNetTransport.SendFullSyncToClient(id);
+                MrNetTransport.InjectSyncIntoWorldMessages(__result);
             }
         }
     }

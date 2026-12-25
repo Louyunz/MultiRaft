@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Reflection;
+using HarmonyLib;
 using MultiRaftCore.Core;
 using MultiRaftCore.Factory;
 using MultiRaftCore.Patches;
@@ -16,8 +18,13 @@ namespace MultiRaftCore.Networking
     /// </summary>
     public static class MrNetTransport
     {
+        private static readonly FieldInfo ConsolidatorQueuedBlocksField =
+            AccessTools.Field(typeof(BlockCollisionConsolidator), "queuedBlocks");
+        private static readonly FieldInfo ConsolidatorBlockMapField =
+            AccessTools.Field(typeof(BlockCollisionConsolidator), "blockMap");
+
         private static bool _clientRequestedSync;
-        private static float _clientRetryTimer;
+        private static float _clientRetryTimer = 0.5f;
         private static int _clientRetryCount;
         private static readonly MrNetCodec.ChunkReassembler _blueprintReassembler = new MrNetCodec.ChunkReassembler();
 
@@ -31,26 +38,167 @@ namespace MultiRaftCore.Networking
             _blueprintReassembler.Clear();
         }
 
+        public static void OnJoinGame()
+        {
+            if (!Raft_Network.IsHost && !_clientRequestedSync)
+            {
+                _clientRetryCount = 0;
+                _clientRetryTimer = 0.5f;
+            }
+        }
+
         public static void Tick()
         {
             if (Raft_Network.InMenuScene || SaveAndLoad.IsGameLoading)
             {
                 return;
             }
-            if (Raft_Network.IsHost)
+            if (Raft_Network.IsHost || !Raft_Network.WorldHasBeenRecieved)
             {
                 return;
             }
             if (!_clientRequestedSync && _clientRetryCount < 5)
             {
+                ChatManager chat = ComponentManager<ChatManager>.Value;
+                if (chat == null || chat.BehaviourIndex == 0)
+                {
+                    return;
+                }
                 _clientRetryTimer -= Time.deltaTime;
                 if (_clientRetryTimer <= 0f)
                 {
                     _clientRetryCount++;
                     _clientRetryTimer = 2.0f;
+                    ModLog.Info($"[MrNetTransport] Client requesting full sync from host (attempt {_clientRetryCount}/5)...");
                     SendToHost("REQ_SYNC");
                 }
             }
+        }
+
+        public static bool RequestSyncFromHost()
+        {
+            if (Raft_Network.IsHost || !Raft_Network.WorldHasBeenRecieved)
+            {
+                return false;
+            }
+            ChatManager chat = ComponentManager<ChatManager>.Value;
+            if (chat == null || chat.BehaviourIndex == 0)
+            {
+                return false;
+            }
+            _clientRequestedSync = false;
+            SendToHost("REQ_SYNC");
+            return true;
+        }
+
+        private static void SyncGuestBlockMapFromScene()
+        {
+            List<Block> placedBlocks = BlockCreator.GetPlacedBlocks();
+            if (placedBlocks == null)
+            {
+                return;
+            }
+            for (int i = 0; i < placedBlocks.Count; i++)
+            {
+                Block b = placedBlocks[i];
+                if (b == null || b.ObjectIndex == 0u)
+                {
+                    continue;
+                }
+                ushort sid = ShipRegistry.GetShipId(b.transform);
+                if (sid != 0)
+                {
+                    ShipRegistry.RegisterBlockShip(b.ObjectIndex, sid);
+                }
+            }
+        }
+
+        public static void InjectSyncIntoWorldMessages(List<Message> messages)
+        {
+            if (!Raft_Network.IsHost || ShipRegistry.ShipCount <= 1 || messages == null || messages.Count == 0)
+            {
+                return;
+            }
+
+            Raft_Network net = ComponentManager<Raft_Network>.Value;
+            ChatManager chat = ComponentManager<ChatManager>.Value ?? UnityEngine.Object.FindObjectOfType<ChatManager>();
+            if (net == null || chat == null)
+            {
+                ModLog.Warning("[MrNetTransport] Cannot inject sync into GetWorld(): Raft_Network or ChatManager unavailable.");
+                return;
+            }
+
+            SyncGuestBlockMapFromScene();
+
+            int chatCreateIdx = -1;
+            int firstBlockCreateIdx = -1;
+            for (int i = 0; i < messages.Count; i++)
+            {
+                Message m = messages[i];
+                if (m == null) continue;
+                if (chatCreateIdx < 0 && m.Type == Messages.Create_Chat_Manager)
+                {
+                    chatCreateIdx = i;
+                }
+                else if (firstBlockCreateIdx < 0 && m.Type == Messages.BlockCreator_Create)
+                {
+                    firstBlockCreateIdx = i;
+                }
+            }
+
+            if (chatCreateIdx < 0)
+            {
+                ModLog.Warning("[MrNetTransport] Cannot inject sync into GetWorld(): Messages.Create_Chat_Manager not found.");
+                return;
+            }
+
+            if (firstBlockCreateIdx >= 0 && chatCreateIdx > firstBlockCreateIdx)
+            {
+                Message chatCreateMsg = messages[chatCreateIdx];
+                messages.RemoveAt(chatCreateIdx);
+                messages.Insert(firstBlockCreateIdx, chatCreateMsg);
+                chatCreateIdx = firstBlockCreateIdx;
+            }
+
+            List<Message> preBlock = new List<Message>();
+            preBlock.Add(new Message_IngameChat(
+                Messages.Ingame_Chat_Message, chat, net.LocalSteamID, MrNetCodec.PacketPrefix + BuildShipTablePacket()));
+
+            List<KeyValuePair<uint, ushort>> guestBlocks = ShipRegistry.SnapshotGuestBlocks();
+            List<string> idxPackets = MrNetCodec.EncodeIndexMapChunks(guestBlocks);
+            for (int i = 0; i < idxPackets.Count; i++)
+            {
+                preBlock.Add(new Message_IngameChat(
+                    Messages.Ingame_Chat_Message, chat, net.LocalSteamID, MrNetCodec.PacketPrefix + idxPackets[i]));
+            }
+
+            messages.InsertRange(chatCreateIdx + 1, preBlock);
+
+            List<KeyValuePair<ulong, ushort>> players = ShipRegistry.SnapshotGuestPlayers();
+            if (players.Count > 0)
+            {
+                int worldReceivedIdx = messages.Count;
+                for (int i = 0; i < messages.Count; i++)
+                {
+                    if (messages[i] != null && messages[i].Type == Messages.WorldReceived)
+                    {
+                        worldReceivedIdx = i;
+                        break;
+                    }
+                }
+                List<Message> playerMsgs = new List<Message>(players.Count);
+                for (int i = 0; i < players.Count; i++)
+                {
+                    playerMsgs.Add(new Message_IngameChat(
+                        Messages.Ingame_Chat_Message,
+                        chat,
+                        net.LocalSteamID,
+                        MrNetCodec.PacketPrefix + $"P_SHIP|{players[i].Key.ToString("X")}|{players[i].Value}"));
+                }
+                messages.InsertRange(worldReceivedIdx, playerMsgs);
+            }
+
+            ModLog.Info($"[MrNetTransport] Injected {ShipRegistry.ShipCount - 1} guest ship(s) and {guestBlocks.Count} guest block mapping(s) into GetWorld().");
         }
 
         public static void SendFullSyncToClient(Network_UserId targetId)
@@ -89,6 +237,7 @@ namespace MultiRaftCore.Networking
             {
                 return;
             }
+            SyncGuestBlockMapFromScene();
             List<string> packets = MrNetCodec.EncodeIndexMapChunks(ShipRegistry.SnapshotGuestBlocks());
             for (int i = 0; i < packets.Count; i++)
             {
@@ -102,6 +251,7 @@ namespace MultiRaftCore.Networking
             {
                 return;
             }
+            SyncGuestBlockMapFromScene();
             List<string> packets = MrNetCodec.EncodeIndexMapChunks(ShipRegistry.SnapshotGuestBlocks());
             for (int i = 0; i < packets.Count; i++)
             {
@@ -286,10 +436,12 @@ namespace MultiRaftCore.Networking
                 return;
             }
 
+            HashSet<ushort> allGuestIds = new HashSet<ushort>();
             for (int i = 0; i < entries.Count; i++)
             {
                 MrNetCodec.ShipTableEntry e = entries[i];
                 if (e.ShipId == 0) continue;
+                allGuestIds.Add(e.ShipId);
                 ShipInstance ship = ShipRegistry.GetShip(e.ShipId);
                 Vector3 pos = new Vector3(e.PosX, e.PosY, e.PosZ);
                 if (ship == null)
@@ -314,6 +466,12 @@ namespace MultiRaftCore.Networking
                     };
                     ship.Raft.SetNetworkProperties(mr);
                 }
+            }
+
+            ModLog.Info($"[MrNetTransport] Applied SHIP_TBL ({entries.Count} guest ship(s), total active={ShipRegistry.ShipCount}).");
+            if (allGuestIds.Count > 0)
+            {
+                ReconcileMisparentedBlocks(allGuestIds);
             }
         }
 
@@ -369,8 +527,48 @@ namespace MultiRaftCore.Networking
                 }
             }
 
+            ModLog.Info($"[MrNetTransport] Applied IDX_MAP chunk ({pairs.Count} block(s), total guest blocks={ShipRegistry.GuestBlockCount}).");
+
             // Out-of-order resilience: reparent any already-instantiated blocks that landed on ship 0.
             ReconcileMisparentedBlocks(touchedShips);
+        }
+
+        private static void RemoveBlockCompletely(BlockCollisionConsolidator consolidator, Block b)
+        {
+            if (consolidator == null || b == null)
+            {
+                return;
+            }
+            consolidator.RemoveBlock(b);
+            bool removedExtra = false;
+            if (ConsolidatorQueuedBlocksField != null)
+            {
+                Dictionary<Block, BoxCollider[]> queued =
+                    ConsolidatorQueuedBlocksField.GetValue(consolidator) as Dictionary<Block, BoxCollider[]>;
+                if (queued != null && queued.Remove(b))
+                {
+                    removedExtra = true;
+                }
+            }
+            if (ConsolidatorBlockMapField != null)
+            {
+                Dictionary<int, List<Block>> blockMap =
+                    ConsolidatorBlockMapField.GetValue(consolidator) as Dictionary<int, List<Block>>;
+                if (blockMap != null)
+                {
+                    foreach (KeyValuePair<int, List<Block>> kv in blockMap)
+                    {
+                        if (kv.Value != null && kv.Value.Remove(b))
+                        {
+                            removedExtra = true;
+                        }
+                    }
+                }
+            }
+            if (removedExtra)
+            {
+                consolidator.isDirty = true;
+            }
         }
 
         private static void ReconcileMisparentedBlocks(HashSet<ushort> touchedShips)
@@ -385,8 +583,13 @@ namespace MultiRaftCore.Networking
                 return;
             }
 
-            BlockCollisionConsolidator hostConsolidator = ComponentManager<BlockCollisionConsolidator>.Value;
+            ShipInstance hostShip = ShipRegistry.GetShip(0);
+            BlockCollisionConsolidator hostConsolidator = hostShip != null && hostShip.Consolidator != null
+                ? hostShip.Consolidator
+                : ComponentManager<BlockCollisionConsolidator>.Value;
             HashSet<ushort> needsBoundsRefresh = new HashSet<ushort>();
+            int movedCount = 0;
+            bool anyMovedFromHost = false;
 
             for (int i = 0; i < allBlocks.Count; i++)
             {
@@ -400,11 +603,31 @@ namespace MultiRaftCore.Networking
 
                 if (b.transform.parent != targetShip.LockedPivot)
                 {
-                    b.transform.SetParent(targetShip.LockedPivot, false);
-                    if (hostConsolidator != null)
+                    bool wasOnHost = ShipRegistry.GetShipId(b.transform) == 0;
+                    MotorWheel motor = b.GetComponentInChildren<MotorWheel>(true);
+                    SteeringWheel wheel = b.GetComponentInChildren<SteeringWheel>(true);
+                    Sail sail = b.GetComponentInChildren<Sail>(true);
+
+                    if (wasOnHost)
                     {
-                        hostConsolidator.RemoveBlock(b);
+                        using (ShipScope.Enter(hostShip))
+                        {
+                            if (motor != null) RaftVelocityManager.RemoveMotor(motor);
+                            if (wheel != null) RaftVelocityManager.RemoveSteeringWheel(wheel);
+                            if (sail != null && Sail.AllSails != null) Sail.AllSails.Remove(sail);
+                        }
+                        if (hostConsolidator != null)
+                        {
+                            RemoveBlockCompletely(hostConsolidator, b);
+                        }
                     }
+
+                    Vector3 lp = b.transform.localPosition;
+                    Quaternion lr = b.transform.localRotation;
+                    b.transform.SetParent(targetShip.LockedPivot, false);
+                    b.transform.localPosition = lp;
+                    b.transform.localRotation = lr;
+
                     // Ensure colliders remain enabled on guest ship blocks.
                     if (b.blockColliders != null)
                     {
@@ -421,28 +644,31 @@ namespace MultiRaftCore.Networking
                     // Re-register propulsion/sail components under the target ship scope.
                     using (ShipScope.Enter(targetShip))
                     {
-                        MotorWheel motor = b.GetComponentInChildren<MotorWheel>(true);
                         if (motor != null && !targetShip.State.Motors.Contains(motor))
                         {
                             RaftVelocityManager.RemoveMotor(motor);
                             RaftVelocityManager.AddMotor(motor);
                         }
-                        SteeringWheel wheel = b.GetComponentInChildren<SteeringWheel>(true);
                         if (wheel != null && !targetShip.State.SteeringWheels.Contains(wheel))
                         {
                             RaftVelocityManager.RemoveSteeringWheel(wheel);
                             RaftVelocityManager.AddSteeringWheel(wheel);
                         }
-                        Sail sail = b.GetComponentInChildren<Sail>(true);
                         if (sail != null && !targetShip.State.AllSails.Contains(sail))
                         {
                             Sail.AllSails.Add(sail);
                         }
                     }
+                    movedCount++;
+                    anyMovedFromHost |= wasOnHost;
                     needsBoundsRefresh.Add(expectedShipId);
                 }
             }
 
+            if (anyMovedFromHost && hostShip != null && hostShip.RaftBounds != null)
+            {
+                hostShip.RaftBounds.Initialize();
+            }
             foreach (ushort sid in needsBoundsRefresh)
             {
                 ShipInstance ship = ShipRegistry.GetShip(sid);
@@ -450,6 +676,11 @@ namespace MultiRaftCore.Networking
                 {
                     ship.RaftBounds.Initialize();
                 }
+            }
+            if (movedCount > 0)
+            {
+                Physics.SyncTransforms();
+                ModLog.Info($"[MrNetTransport] Reconciled {movedCount} misparented guest block(s).");
             }
         }
 
@@ -533,7 +764,7 @@ namespace MultiRaftCore.Networking
         {
             Raft_Network net = ComponentManager<Raft_Network>.Value;
             ChatManager chat = ComponentManager<ChatManager>.Value;
-            if (net == null || chat == null || Raft_Network.IsHost)
+            if (net == null || chat == null || chat.BehaviourIndex == 0 || Raft_Network.IsHost)
             {
                 return;
             }
@@ -546,7 +777,7 @@ namespace MultiRaftCore.Networking
         {
             Raft_Network net = ComponentManager<Raft_Network>.Value;
             ChatManager chat = ComponentManager<ChatManager>.Value;
-            if (net == null || chat == null)
+            if (net == null || chat == null || chat.BehaviourIndex == 0)
             {
                 return;
             }
@@ -559,7 +790,7 @@ namespace MultiRaftCore.Networking
         {
             Raft_Network net = ComponentManager<Raft_Network>.Value;
             ChatManager chat = ComponentManager<ChatManager>.Value;
-            if (net == null || chat == null || !Raft_Network.IsHost || net.PlayerCount <= 1)
+            if (net == null || chat == null || chat.BehaviourIndex == 0 || !Raft_Network.IsHost || net.PlayerCount <= 1)
             {
                 return;
             }
@@ -572,7 +803,7 @@ namespace MultiRaftCore.Networking
         {
             Raft_Network net = ComponentManager<Raft_Network>.Value;
             ChatManager chat = ComponentManager<ChatManager>.Value;
-            if (net == null || chat == null || !Raft_Network.IsHost || net.PlayerCount <= 1)
+            if (net == null || chat == null || chat.BehaviourIndex == 0 || !Raft_Network.IsHost || net.PlayerCount <= 1)
             {
                 return;
             }

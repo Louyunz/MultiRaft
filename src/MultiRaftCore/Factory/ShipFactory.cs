@@ -22,6 +22,7 @@ namespace MultiRaftCore.Factory
         private static readonly FieldInfo RaftBuoyancyField = AccessTools.Field(typeof(Raft), "buoyancy");
         private static readonly FieldInfo RaftAnchorPosField = AccessTools.Field(typeof(Raft), "anchorPosition");
         private static readonly FieldInfo RaftNetworkPosField = AccessTools.Field(typeof(Raft), "networkPosition");
+        private static readonly FieldInfo RaftNetworkYRotField = AccessTools.Field(typeof(Raft), "networkYRot");
         private static readonly FieldInfo RaftIdleEmitterField = AccessTools.Field(typeof(Raft), "eventEmitter_idle");
 
         private static readonly FieldInfo BuoyancyRaftBoundsField = AccessTools.Field(typeof(Buoyancy), "raftBounds");
@@ -310,6 +311,7 @@ namespace MultiRaftCore.Factory
 
                 if (RaftAnchorPosField != null) RaftAnchorPosField.SetValue(cloneRaft, raftPos);
                 if (RaftNetworkPosField != null) RaftNetworkPosField.SetValue(cloneRaft, raftPos);
+                if (RaftNetworkYRotField != null) RaftNetworkYRotField.SetValue(cloneRaft, rotY);
 
                 // Unparent wrapper to scene root (stays at world 0,0,0) -> triggers Awake/OnEnable on clones.
                 shipRoot.transform.SetParent(null, false);

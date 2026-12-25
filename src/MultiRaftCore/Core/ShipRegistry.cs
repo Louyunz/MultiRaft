@@ -80,6 +80,10 @@ namespace MultiRaftCore.Core
             if (host.CollisionManager == null) host.CollisionManager = ComponentManager<RaftCollisionManager>.Value;
             if (host.Buoyancy == null && gm != null) host.Buoyancy = gm.buoyancy;
             if (host.LockedPivot == null && gm != null) host.LockedPivot = gm.lockedPivot;
+            if (host.State != null && host.State.LockedBuildPivot == null && host.LockedPivot != null)
+            {
+                host.State.LockedBuildPivot = host.LockedPivot;
+            }
             if (host.Body == null && host.CollisionManager != null)
             {
                 host.Body = host.CollisionManager.GetComponent<Rigidbody>();

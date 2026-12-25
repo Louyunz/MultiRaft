@@ -43,6 +43,10 @@ namespace MultiRaftCore.Patches
                 ShipRegistry.ClearAll(destroyGuestObjects: false);
                 MrNetTransport.ResetSession();
             }
+            else if (sceneEvent == SceneEvent.JoinGame)
+            {
+                MrNetTransport.OnJoinGame();
+            }
         }
     }
 }

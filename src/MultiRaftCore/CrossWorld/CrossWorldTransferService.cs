@@ -23,7 +23,7 @@ namespace MultiRaftCore.CrossWorld
         private const int CreateBlockBatchSize = 200;
         private static bool _initialized;
 
-        public static string LastStatusMessage { get; private set; } = "就绪";
+        public static string LastStatusMessage { get; internal set; } = "就绪";
 
         /// <summary>
         /// Extension hook for companion mods (e.g. IndustrialRaft) to attach ship-scoped snapshot text when exporting.
@@ -39,6 +39,16 @@ namespace MultiRaftCore.CrossWorld
         /// Fired when local blueprint files on disk change (save/home-sync/delete) so UI can refresh.
         /// </summary>
         public static event Action OnBlueprintLibraryChanged;
+
+        /// <summary>
+        /// Fired on clients when a remote summon request succeeds with the spawned guest shipId.
+        /// </summary>
+        public static event Action<ushort, string> OnClientSummonSucceeded;
+
+        /// <summary>
+        /// Fired on clients when a remote summon request fails.
+        /// </summary>
+        public static event Action<string> OnClientSummonFailed;
 
         public static void Initialize()
         {
@@ -115,6 +125,7 @@ namespace MultiRaftCore.CrossWorld
                 ShipBlueprintStorage.SaveBlueprint(bp);
                 statusMsg = $"已保存船只档案「{bp.Meta.ShipName}」({bp.Meta.BlockCount} 方块)";
                 LastStatusMessage = statusMsg;
+                VoyageManager.NotifyShipSaved(bp.Meta.ShipName, false);
                 OnBlueprintLibraryChanged?.Invoke();
                 return true;
             }
@@ -641,7 +652,7 @@ namespace MultiRaftCore.CrossWorld
             return true;
         }
 
-        public static bool BringShipHome(ushort shipId, bool despawnAfterSave, out string statusMsg)
+        public static bool BringShipHome(ushort shipId, bool despawnAfterSave, out string statusMsg, bool silent = false)
         {
             bool readOnly = MultiRaftConfig.CompetitiveReadOnlyHome != null && MultiRaftConfig.CompetitiveReadOnlyHome.Value;
             if (Raft_Network.IsHost)
@@ -653,11 +664,11 @@ namespace MultiRaftCore.CrossWorld
                         ShipFactory.DestroyGuestShip(shipId);
                         MrNetTransport.BroadcastShipDespawn(shipId);
                         statusMsg = $"竞技只读模式：已收回船 #{shipId}，未覆盖本地档案。";
-                        LastStatusMessage = statusMsg;
+                        if (!silent) LastStatusMessage = statusMsg;
                         return true;
                     }
                     statusMsg = "当前已开启“竞技只读”，不会覆盖本地档案。";
-                    LastStatusMessage = statusMsg;
+                    if (!silent) LastStatusMessage = statusMsg;
                     return false;
                 }
 
@@ -679,7 +690,7 @@ namespace MultiRaftCore.CrossWorld
                 {
                     statusMsg = okMsg;
                 }
-                LastStatusMessage = statusMsg;
+                if (!silent) LastStatusMessage = statusMsg;
                 return true;
             }
             else
@@ -687,20 +698,20 @@ namespace MultiRaftCore.CrossWorld
                 if (shipId == 0)
                 {
                     statusMsg = "不能直接带走房主主舰；请在自己的客船上操作。";
-                    LastStatusMessage = statusMsg;
+                    if (!silent) LastStatusMessage = statusMsg;
                     return false;
                 }
                 if (readOnly && !despawnAfterSave)
                 {
                     statusMsg = "当前已开启“竞技只读”，不会覆盖本地档案。";
-                    LastStatusMessage = statusMsg;
+                    if (!silent) LastStatusMessage = statusMsg;
                     return false;
                 }
-                MrNetTransport.SendHomeRequestToHost(shipId, despawnAfterSave);
+                MrNetTransport.SendHomeRequestToHost(shipId, despawnAfterSave, silent);
                 statusMsg = despawnAfterSave
                     ? $"已请求房主将船 #{shipId} 回传本地并收回..."
                     : $"已请求房主将船 #{shipId} 回传保存至本地...";
-                LastStatusMessage = statusMsg;
+                if (!silent) LastStatusMessage = statusMsg;
                 return true;
             }
         }
@@ -726,14 +737,20 @@ namespace MultiRaftCore.CrossWorld
                 return;
             }
 
-            if (!Raft_Network.IsHost && transferId.StartsWith("HOME:", StringComparison.Ordinal))
+            bool isHome = transferId.StartsWith("HOME:", StringComparison.Ordinal);
+            bool isHomeSilent = transferId.StartsWith("HOME_SILENT:", StringComparison.Ordinal);
+            if (!Raft_Network.IsHost && (isHome || isHomeSilent))
             {
                 if (MultiRaftConfig.CompetitiveReadOnlyHome != null && MultiRaftConfig.CompetitiveReadOnlyHome.Value)
                 {
-                    LastStatusMessage = "竞技只读模式：已忽略回传蓝图，未覆盖本地档案。";
+                    if (!isHomeSilent)
+                    {
+                        LastStatusMessage = "竞技只读模式：已忽略回传蓝图，未覆盖本地档案。";
+                    }
                     return;
                 }
-                string bpId = transferId.Substring("HOME:".Length);
+                string prefix = isHomeSilent ? "HOME_SILENT:" : "HOME:";
+                string bpId = transferId.Substring(prefix.Length);
                 try
                 {
                     ShipBlueprintStorage.SaveRawBlueprint(bpId, payload);
@@ -741,7 +758,11 @@ namespace MultiRaftCore.CrossWorld
                     string name = ShipBlueprintCodec.TryReadMeta(payload, out meta) && !string.IsNullOrEmpty(meta.ShipName)
                         ? meta.ShipName
                         : bpId;
-                    LastStatusMessage = $"已将船只「{name}」回写保存至本地跨世界船坞。";
+                    VoyageManager.NotifyShipSaved(name, isHomeSilent);
+                    if (!isHomeSilent)
+                    {
+                        LastStatusMessage = $"已将船只「{name}」回写保存至本地跨世界船坞。";
+                    }
                     OnBlueprintLibraryChanged?.Invoke();
                 }
                 catch (Exception ex)
@@ -756,20 +777,31 @@ namespace MultiRaftCore.CrossWorld
         {
             LastStatusMessage = message;
             ModLog.Info($"[CrossWorld] Blueprint result req={reqId} ok={ok} ship={shipId}: {message}");
+            if (reqId != "home")
+            {
+                if (ok && shipId != 0)
+                {
+                    OnClientSummonSucceeded?.Invoke(shipId, message);
+                }
+                else if (!ok)
+                {
+                    OnClientSummonFailed?.Invoke(message);
+                }
+            }
         }
 
-        private static void HandleHomeRequestOnHost(Network_UserId remoteId, ushort shipId, bool despawn)
+        private static void HandleHomeRequestOnHost(Network_UserId remoteId, ushort shipId, bool despawn, bool silent)
         {
             if (!Raft_Network.IsHost || shipId == 0)
             {
-                MrNetTransport.SendBlueprintResult(remoteId, "home", false, shipId, "无效的船只编号。");
+                if (!silent) MrNetTransport.SendBlueprintResult(remoteId, "home", false, shipId, "无效的船只编号。");
                 return;
             }
 
             ShipInstance ship = ShipRegistry.GetShip(shipId);
             if (ship == null)
             {
-                MrNetTransport.SendBlueprintResult(remoteId, "home", false, shipId, "目标船只不存在。");
+                if (!silent) MrNetTransport.SendBlueprintResult(remoteId, "home", false, shipId, "目标船只不存在。");
                 return;
             }
 
@@ -777,7 +809,7 @@ namespace MultiRaftCore.CrossWorld
                 || (ship.OwnerSteamId == 0uL && ShipRegistry.GetPlayerShip(remoteId.Id) == shipId);
             if (!isOwner)
             {
-                MrNetTransport.SendBlueprintResult(remoteId, "home", false, shipId, "你不是该船的拥有者，无法带走。");
+                if (!silent) MrNetTransport.SendBlueprintResult(remoteId, "home", false, shipId, "你不是该船的拥有者，无法带走。");
                 return;
             }
 
@@ -785,20 +817,21 @@ namespace MultiRaftCore.CrossWorld
             string err;
             if (!CaptureShipBlueprint(ship, ship.ShipName, requireBeacon: true, out bp, out err))
             {
-                MrNetTransport.SendBlueprintResult(remoteId, "home", false, shipId, err);
+                if (!silent) MrNetTransport.SendBlueprintResult(remoteId, "home", false, shipId, err);
                 return;
             }
 
             byte[] encoded = ShipBlueprintCodec.Encode(bp);
-            MrNetTransport.QueueBlueprintToPlayer(remoteId, "HOME:" + bp.Meta.BlueprintId, encoded);
+            string transferPrefix = silent ? "HOME_SILENT:" : "HOME:";
+            MrNetTransport.QueueBlueprintToPlayer(remoteId, transferPrefix + bp.Meta.BlueprintId, encoded);
 
             if (despawn)
             {
                 ShipFactory.DestroyGuestShip(shipId);
                 MrNetTransport.BroadcastShipDespawn(shipId);
-                MrNetTransport.SendBlueprintResult(remoteId, "home", true, shipId, $"已回传船只「{bp.Meta.ShipName}」并从本世界收回。");
+                if (!silent) MrNetTransport.SendBlueprintResult(remoteId, "home", true, shipId, $"已回传船只「{bp.Meta.ShipName}」并从本世界收回。");
             }
-            else
+            else if (!silent)
             {
                 MrNetTransport.SendBlueprintResult(remoteId, "home", true, shipId, $"已将船只「{bp.Meta.ShipName}」回传至你的本地船坞。");
             }

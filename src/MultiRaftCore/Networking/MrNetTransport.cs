@@ -46,7 +46,7 @@ namespace MultiRaftCore.Networking
 
         public static event Action<Network_UserId, string, byte[]> OnBlueprintReceived;
         public static event Action<string, bool, ushort, string> OnBlueprintResult;
-        public static event Action<Network_UserId, ushort, bool> OnHomeRequestReceived;
+        public static event Action<Network_UserId, ushort, bool, bool> OnHomeRequestReceived;
 
         public static void ResetSession()
         {
@@ -408,13 +408,13 @@ namespace MultiRaftCore.Networking
             SendToPlayer(targetId, payload);
         }
 
-        public static void SendHomeRequestToHost(ushort shipId, bool despawn)
+        public static void SendHomeRequestToHost(ushort shipId, bool despawn, bool silent = false)
         {
             if (Raft_Network.IsHost)
             {
                 return;
             }
-            SendToHost($"BP_HOME_REQ|{shipId}|{(despawn ? 1 : 0)}");
+            SendToHost($"BP_HOME_REQ|{shipId}|{(despawn ? 1 : 0)}|{(silent ? 1 : 0)}");
         }
 
         public static void BroadcastShipDespawn(ushort shipId)
@@ -894,12 +894,19 @@ namespace MultiRaftCore.Networking
             {
                 return;
             }
-            TransferStatusText = $"正在接收蓝图分片 ({chunkIdx + 1}/{totalChunks})...";
+            bool isSilent = transferId.StartsWith("HOME_SILENT:", StringComparison.Ordinal);
+            if (!isSilent)
+            {
+                TransferStatusText = $"正在接收蓝图分片 ({chunkIdx + 1}/{totalChunks})...";
+            }
             byte[] data = string.IsNullOrEmpty(parts[2]) ? new byte[0] : Convert.FromBase64String(parts[2]);
             byte[] complete;
             if (_blueprintReassembler.AddChunk(transferId, chunkIdx, totalChunks, data, out complete))
             {
-                TransferStatusText = "蓝图接收完成";
+                if (!isSilent)
+                {
+                    TransferStatusText = "蓝图接收完成";
+                }
                 OnBlueprintReceived?.Invoke(remoteId, transferId, complete);
             }
         }
@@ -932,7 +939,8 @@ namespace MultiRaftCore.Networking
                 return;
             }
             bool despawn = parts[1] == "1";
-            OnHomeRequestReceived?.Invoke(remoteId, shipId, despawn);
+            bool silent = parts.Length >= 3 && parts[2] == "1";
+            OnHomeRequestReceived?.Invoke(remoteId, shipId, despawn, silent);
         }
 
         private static void HandleShipDespawn(string rest)

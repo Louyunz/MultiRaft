@@ -1,5 +1,6 @@
 using HarmonyLib;
 using MultiRaftCore.Core;
+using MultiRaftCore.CrossWorld;
 using MultiRaftCore.Networking;
 using MultiRaftCore.Persistence;
 
@@ -16,6 +17,13 @@ namespace MultiRaftCore.Patches
         private static void SaveAndLoad_SaveWorld_Postfix()
         {
             SidecarStorage.SaveCurrentWorld();
+        }
+
+        [HarmonyPatch(typeof(SaveAndLoad), nameof(SaveAndLoad.SaveGame))]
+        [HarmonyPostfix]
+        private static void SaveAndLoad_SaveGame_Postfix()
+        {
+            VoyageManager.TriggerImmediateShipSave(silent: true);
         }
 
         [HarmonyPatch(typeof(SaveAndLoad), nameof(SaveAndLoad.RestoreRGDGame))]
@@ -40,6 +48,7 @@ namespace MultiRaftCore.Patches
         {
             if (sceneEvent == SceneEvent.LeaveGame)
             {
+                VoyageManager.OnLeaveGame();
                 ShipRegistry.ClearAll(destroyGuestObjects: false);
                 MrNetTransport.ResetSession();
             }

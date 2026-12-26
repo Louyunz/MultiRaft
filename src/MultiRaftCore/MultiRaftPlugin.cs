@@ -18,6 +18,7 @@ namespace MultiRaftCore
             MultiRaftConfig.Bind(Config);
             ShipScope.EnsureInitialized();
             CrossWorldTransferService.Initialize();
+            VoyageManager.Initialize();
 
             _harmony = new Harmony(PluginInfo.Guid);
             try
@@ -38,6 +39,7 @@ namespace MultiRaftCore
         private void Update()
         {
             MrNetTransport.Tick();
+            VoyageManager.Tick();
         }
 
         private void OnDestroy()

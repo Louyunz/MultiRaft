@@ -15,6 +15,8 @@ namespace MultiRaftCore
         public static ConfigEntry<int> MaxBlueprintBlocks { get; private set; }
         public static ConfigEntry<int> MaxGuestShipsPerPlayer { get; private set; }
         public static ConfigEntry<bool> CompetitiveReadOnlyHome { get; private set; }
+        public static ConfigEntry<float> VoyageAutoSaveIntervalSeconds { get; private set; }
+        public static ConfigEntry<string> SavedTcpServers { get; private set; }
         public static ConfigEntry<bool> VerboseLogging { get; private set; }
 
         public static void Bind(ConfigFile config)
@@ -78,6 +80,18 @@ namespace MultiRaftCore
                 "CompetitiveReadOnlyHome",
                 false,
                 "When enabled, protects local .mrship blueprints from being overwritten when bringing a ship home from multiplayer sessions.");
+
+            VoyageAutoSaveIntervalSeconds = config.Bind(
+                "CrossWorld",
+                "VoyageAutoSaveIntervalSeconds",
+                60f,
+                "Interval in seconds for automatic background saving of your beacon-equipped ship during gameplay (0 disables timer).");
+
+            SavedTcpServers = config.Bind(
+                "CrossWorld",
+                "SavedTcpServers",
+                string.Empty,
+                "Semicolon-separated favorite TCP servers (Name@Host:Port) shown in the Planar Beacon menu when RaftDirectClient is installed.");
 
             VerboseLogging = config.Bind(
                 "Diagnostics",

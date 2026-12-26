@@ -65,6 +65,7 @@ namespace MultiRaftCore.Tests
             Run("ShipBlueprintCodec_RoundTripAndMetaOnly", TestShipBlueprintCodecRoundTrip);
             Run("SidecarSerializer_BeaconsRoundTrip", TestSidecarBeaconsRoundTrip);
             Run("MrNetCodec_EmptyShipTable", TestMrNetEmptyShipTable);
+            Run("TcpServerListCodec_RoundTripAndValidation", TestTcpServerListCodec);
 
             Console.WriteLine($"Tests completed: {_passed} passed, {_failed} failed.");
             Environment.Exit(_failed == 0 ? 0 : 1);
@@ -400,6 +401,23 @@ namespace MultiRaftCore.Tests
             Assert(MrNetCodec.TryDecodeShipTable(pkt.Substring(second + 1), out decoded), "Empty ship table decodes as true");
             Assert(decoded != null && decoded.Count == 0, "Empty ship table has 0 entries");
             Assert(!MrNetCodec.TryDecodeShipTable(null, out decoded), "Null ship table body returns false");
+        }
+
+        private static void TestTcpServerListCodec()
+        {
+            List<TcpServerEntry> src = new List<TcpServerEntry>
+            {
+                new TcpServerEntry { Name = "主力服@1;2:3", Host = "www.lyzzz.site", Port = 27015 },
+                new TcpServerEntry { Name = "", Host = "127.0.0.1", Port = 28000 }
+            };
+            string encoded = TcpServerListCodec.Serialize(src);
+            List<TcpServerEntry> parsed = TcpServerListCodec.Parse(encoded + ";badentry:99999;noport;192.168.1.5:30000");
+
+            Assert(parsed.Count == 3, "Should parse 3 valid entries and skip invalid ones");
+            Assert(parsed[0].Host == "www.lyzzz.site" && parsed[0].Port == 27015, "First entry matches");
+            Assert(parsed[0].Name.IndexOf('@') < 0 && parsed[0].Name.IndexOf(';') < 0, "Delimiters sanitized");
+            Assert(parsed[1].Name == "127.0.0.1:28000" && parsed[1].Port == 28000, "Empty name defaults to host:port");
+            Assert(parsed[2].Host == "192.168.1.5" && parsed[2].Port == 30000, "Bare host:port parsed");
         }
     }
 }

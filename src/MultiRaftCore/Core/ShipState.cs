@@ -39,6 +39,10 @@ namespace MultiRaftCore.Core
         public List<EngineControls> AllEngineControls = new List<EngineControls>();
         public bool EngineControlsAnchorsAreDown;
 
+        // Pipe & Bitmask registries (isolated per ship so guest pipes never collide with host pipes)
+        public Dictionary<Vector3, Pipe> PipeGroupAllPipes = new Dictionary<Vector3, Pipe>();
+        public Dictionary<TileBitmaskType, List<BitmaskTile>> BitmaskTiles = new Dictionary<TileBitmaskType, List<BitmaskTile>>();
+
         public void CopyFrom(ShipState other)
         {
             if (other == null)
@@ -64,6 +68,8 @@ namespace MultiRaftCore.Core
             ThrowableAnchorRaft = other.ThrowableAnchorRaft;
             AllEngineControls = other.AllEngineControls;
             EngineControlsAnchorsAreDown = other.EngineControlsAnchorsAreDown;
+            PipeGroupAllPipes = other.PipeGroupAllPipes;
+            BitmaskTiles = other.BitmaskTiles;
         }
     }
 }

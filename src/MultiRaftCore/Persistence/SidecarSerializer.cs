@@ -55,6 +55,17 @@ namespace MultiRaftCore.Persistence
                   .Append('\n');
             }
 
+            for (int i = 0; i < data.Beacons.Count; i++)
+            {
+                SidecarBeaconRecord b = data.Beacons[i];
+                if (string.IsNullOrEmpty(b.BlueprintId) && string.IsNullOrEmpty(b.ShipName)) continue;
+                sb.Append("BCN|")
+                  .Append(b.ShipId).Append('|')
+                  .Append(SanitizeField(b.BlueprintId)).Append('|')
+                  .Append(SanitizeField(b.ShipName))
+                  .Append('\n');
+            }
+
             return sb.ToString();
         }
 
@@ -139,10 +150,34 @@ namespace MultiRaftCore.Persistence
                         }
                         break;
                     }
+                    case "BCN":
+                    {
+                        if (parts.Length < 4) break;
+                        ushort shipId;
+                        if (ushort.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out shipId))
+                        {
+                            data.Beacons.Add(new SidecarBeaconRecord
+                            {
+                                ShipId = shipId,
+                                BlueprintId = parts[2],
+                                ShipName = parts[3]
+                            });
+                        }
+                        break;
+                    }
                 }
             }
 
             return data;
+        }
+
+        private static string SanitizeField(string s)
+        {
+            if (string.IsNullOrEmpty(s))
+            {
+                return string.Empty;
+            }
+            return s.Replace('|', '_').Replace('\r', ' ').Replace('\n', ' ').Trim();
         }
 
         private static string Fmt(float v)

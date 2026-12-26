@@ -10,6 +10,11 @@ namespace MultiRaftCore
         public static ConfigEntry<float> DefaultSpawnOffsetMeters { get; private set; }
         public static ConfigEntry<float> MaxRecommendedShipDistance { get; private set; }
         public static ConfigEntry<float> SailDownwindSpeedBonus { get; private set; }
+        public static ConfigEntry<bool> AllowClientShipImport { get; private set; }
+        public static ConfigEntry<bool> AutoSaveBeaconShips { get; private set; }
+        public static ConfigEntry<int> MaxBlueprintBlocks { get; private set; }
+        public static ConfigEntry<int> MaxGuestShipsPerPlayer { get; private set; }
+        public static ConfigEntry<bool> CompetitiveReadOnlyHome { get; private set; }
         public static ConfigEntry<bool> VerboseLogging { get; private set; }
 
         public static void Bind(ConfigFile config)
@@ -43,6 +48,36 @@ namespace MultiRaftCore
                 "SailDownwindSpeedBonus",
                 0.00f,
                 "Extra thrust force added to a ship with an open sail pointing downwind (+Z) when no engine is active (0 restores vanilla behavior where downwind sails match bare drift speed).");
+
+            AllowClientShipImport = config.Bind(
+                "CrossWorld",
+                "AllowClientShipImport",
+                true,
+                "Allow joining clients to summon their own cross-world ship blueprints onto the host server.");
+
+            AutoSaveBeaconShips = config.Bind(
+                "CrossWorld",
+                "AutoSaveBeaconShips",
+                true,
+                "Automatically save a cross-world .mrship blueprint when saving a world or placing a Planar Beacon on an owned ship.");
+
+            MaxBlueprintBlocks = config.Bind(
+                "CrossWorld",
+                "MaxBlueprintBlocks",
+                1500,
+                "Maximum number of blocks permitted when importing a cross-world ship blueprint.");
+
+            MaxGuestShipsPerPlayer = config.Bind(
+                "CrossWorld",
+                "MaxGuestShipsPerPlayer",
+                1,
+                "Maximum number of active summoned guest ships allowed per player owner.");
+
+            CompetitiveReadOnlyHome = config.Bind(
+                "CrossWorld",
+                "CompetitiveReadOnlyHome",
+                false,
+                "When enabled, protects local .mrship blueprints from being overwritten when bringing a ship home from multiplayer sessions.");
 
             VerboseLogging = config.Bind(
                 "Diagnostics",

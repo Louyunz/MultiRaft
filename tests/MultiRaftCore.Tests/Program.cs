@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using MultiRaftCore.Core;
+using MultiRaftCore.CrossWorld;
 using MultiRaftCore.Networking;
 using MultiRaftCore.Persistence;
 
@@ -61,6 +62,9 @@ namespace MultiRaftCore.Tests
             Run("MrNetCodec_IndexMapChunking", TestMrNetIndexMapChunking);
             Run("MrNetCodec_BlueprintChunkReassembly", TestMrNetBlueprintChunkReassembly);
             Run("ChunkDistanceMath_MinDistance", TestChunkDistanceMath);
+            Run("ShipBlueprintCodec_RoundTripAndMetaOnly", TestShipBlueprintCodecRoundTrip);
+            Run("SidecarSerializer_BeaconsRoundTrip", TestSidecarBeaconsRoundTrip);
+            Run("MrNetCodec_EmptyShipTable", TestMrNetEmptyShipTable);
 
             Console.WriteLine($"Tests completed: {_passed} passed, {_failed} failed.");
             Environment.Exit(_failed == 0 ? 0 : 1);
@@ -315,6 +319,87 @@ namespace MultiRaftCore.Tests
 
             float dHost = ChunkDistanceMath.GetMinDistanceXZ(0f, 25f, 0f, 0f, extras);
             Assert(Math.Abs(dHost - 25f) < 0.001f, "Host should be nearest at 25m");
+        }
+
+        private static void TestShipBlueprintCodecRoundTrip()
+        {
+            byte[] fakeRgd = new byte[4096];
+            for (int i = 0; i < fakeRgd.Length; i++)
+            {
+                fakeRgd[i] = (byte)((i * 17 + 3) & 0xFF);
+            }
+            ShipBlueprintData src = new ShipBlueprintData
+            {
+                Meta = new ShipBlueprintMeta
+                {
+                    BlueprintId = "bp_test_01",
+                    ShipName = "苍穹号",
+                    SourceWorldName = "MainWorld",
+                    OwnerSteamId = 76561198011223344uL,
+                    SavedUtcTicks = 638000000000000000L,
+                    BlockCount = 42,
+                    FoundationCount = 16,
+                    StorageCount = 3,
+                    HasPlanarBeacon = true
+                },
+                RgdPayload = fakeRgd,
+                ModSnapshots = new Dictionary<string, string>
+                {
+                    { "industrialraft", "GRID|1|2\nMACHINE|99|OK" }
+                }
+            };
+
+            byte[] encoded = ShipBlueprintCodec.Encode(src);
+            Assert(encoded != null && encoded.Length > 12, "Encoded bytes non-empty");
+
+            ShipBlueprintMeta meta;
+            Assert(ShipBlueprintCodec.TryReadMeta(encoded, out meta), "TryReadMeta succeeds");
+            Assert(meta.BlueprintId == "bp_test_01", "BlueprintId matches");
+            Assert(meta.ShipName == "苍穹号", "ShipName UTF-8 matches");
+            Assert(meta.SourceWorldName == "MainWorld", "SourceWorldName matches");
+            Assert(meta.OwnerSteamId == 76561198011223344uL, "OwnerSteamId matches");
+            Assert(meta.BlockCount == 42 && meta.FoundationCount == 16 && meta.StorageCount == 3, "Counts match");
+            Assert(meta.HasPlanarBeacon, "HasPlanarBeacon matches");
+
+            ShipBlueprintData dst;
+            Assert(ShipBlueprintCodec.TryDecode(encoded, out dst), "TryDecode succeeds");
+            Assert(dst.RgdPayload.Length == fakeRgd.Length, "RGD length matches");
+            for (int i = 0; i < fakeRgd.Length; i++)
+            {
+                Assert(dst.RgdPayload[i] == fakeRgd[i], "RGD byte mismatch at " + i);
+            }
+            Assert(dst.ModSnapshots.ContainsKey("industrialraft") && dst.ModSnapshots["industrialraft"] == "GRID|1|2\nMACHINE|99|OK", "ModSnapshots match");
+
+            // Invalid magic should fail cleanly
+            byte[] bad = new byte[] { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12 };
+            ShipBlueprintMeta badMeta;
+            Assert(!ShipBlueprintCodec.TryReadMeta(bad, out badMeta), "Bad magic rejected");
+        }
+
+        private static void TestSidecarBeaconsRoundTrip()
+        {
+            SidecarWorldData src = new SidecarWorldData();
+            src.Beacons.Add(new SidecarBeaconRecord { ShipId = 0, BlueprintId = "host_bp", ShipName = "主舰|一号" });
+            src.Beacons.Add(new SidecarBeaconRecord { ShipId = 2, BlueprintId = "guest_bp_2", ShipName = "远征舰" });
+
+            string text = SidecarSerializer.Serialize(src);
+            SidecarWorldData dst = SidecarSerializer.Deserialize(text);
+
+            Assert(dst.Beacons.Count == 2, "2 beacons restored");
+            Assert(dst.Beacons[0].ShipId == 0 && dst.Beacons[0].BlueprintId == "host_bp", "Host beacon restored");
+            Assert(dst.Beacons[0].ShipName == "主舰_一号", "Pipe sanitized in ship name");
+            Assert(dst.Beacons[1].ShipId == 2 && dst.Beacons[1].ShipName == "远征舰", "Guest beacon restored");
+        }
+
+        private static void TestMrNetEmptyShipTable()
+        {
+            string pkt = MrNetCodec.EncodeShipTable(new List<MrNetCodec.ShipTableEntry>());
+            int first = pkt.IndexOf('|');
+            int second = pkt.IndexOf('|', first + 1);
+            List<MrNetCodec.ShipTableEntry> decoded;
+            Assert(MrNetCodec.TryDecodeShipTable(pkt.Substring(second + 1), out decoded), "Empty ship table decodes as true");
+            Assert(decoded != null && decoded.Count == 0, "Empty ship table has 0 entries");
+            Assert(!MrNetCodec.TryDecodeShipTable(null, out decoded), "Null ship table body returns false");
         }
     }
 }

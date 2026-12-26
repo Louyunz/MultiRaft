@@ -4,6 +4,10 @@ namespace MultiRaftCore
     {
         public const string Guid = "com.multiraft.core";
         public const string Name = "MultiRaftCore";
-        public const string Version = "0.1.3";
+        public const string Version = "0.2.0";
+
+        // Short-safe RGD_Slot item index (1000..32766), avoiding vanilla & IndustrialRaft (29001..29099).
+        public const int ItemIndexPlanarBeacon = 30101;
+        public const string ItemNamePlanarBeacon = "Placeable_PlanarBeacon";
     }
 }

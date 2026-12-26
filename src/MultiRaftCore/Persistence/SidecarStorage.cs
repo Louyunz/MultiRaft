@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Text;
 using MultiRaftCore.Core;
+using MultiRaftCore.CrossWorld;
 using MultiRaftCore.Factory;
 using UnityEngine;
 
@@ -64,6 +65,22 @@ namespace MultiRaftCore.Persistence
                     });
                 }
 
+                List<ShipInstance> allShips = ShipRegistry.GetAllShipsSnapshot();
+                for (int i = 0; i < allShips.Count; i++)
+                {
+                    ShipInstance s = allShips[i];
+                    if (s == null) continue;
+                    if (!string.IsNullOrEmpty(s.BlueprintId) || !string.IsNullOrEmpty(s.ShipName))
+                    {
+                        data.Beacons.Add(new SidecarBeaconRecord
+                        {
+                            ShipId = s.ShipId,
+                            BlueprintId = s.BlueprintId,
+                            ShipName = s.ShipName
+                        });
+                    }
+                }
+
                 string fileName = safeName + ".multiraft";
                 string text = SidecarSerializer.Serialize(data);
 
@@ -78,6 +95,11 @@ namespace MultiRaftCore.Persistence
                 }
 
                 ModLog.Info($"[Sidecar] Saved {data.Ships.Count} guest ships, {data.GuestBlocks.Count} guest blocks for world '{safeName}'.");
+
+                if (Raft_Network.IsHost && (MultiRaftConfig.AutoSaveBeaconShips == null || MultiRaftConfig.AutoSaveBeaconShips.Value))
+                {
+                    CrossWorldTransferService.AutoSaveLocalBeaconShips();
+                }
             }
             catch (Exception ex)
             {
@@ -127,6 +149,17 @@ namespace MultiRaftCore.Persistence
                     if (ship != null)
                     {
                         ship.InitialAnchoredState = sr.Anchored;
+                    }
+                }
+
+                for (int i = 0; i < data.Beacons.Count; i++)
+                {
+                    SidecarBeaconRecord br = data.Beacons[i];
+                    ShipInstance ship = br.ShipId == 0 ? ShipRegistry.EnsureHostShip() : ShipRegistry.GetShip(br.ShipId);
+                    if (ship != null)
+                    {
+                        ship.BlueprintId = br.BlueprintId;
+                        ship.ShipName = br.ShipName;
                     }
                 }
 

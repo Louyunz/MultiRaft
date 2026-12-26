@@ -1,6 +1,7 @@
 using BepInEx;
 using HarmonyLib;
 using MultiRaftCore.Core;
+using MultiRaftCore.CrossWorld;
 using MultiRaftCore.Networking;
 using MultiRaftCore.UI;
 
@@ -16,11 +17,20 @@ namespace MultiRaftCore
             ModLog.Init(Logger);
             MultiRaftConfig.Bind(Config);
             ShipScope.EnsureInitialized();
+            CrossWorldTransferService.Initialize();
 
             _harmony = new Harmony(PluginInfo.Guid);
-            _harmony.PatchAll(typeof(MultiRaftPlugin).Assembly);
+            try
+            {
+                _harmony.PatchAll(typeof(MultiRaftPlugin).Assembly);
+            }
+            catch (System.Exception ex)
+            {
+                ModLog.Error("[MultiRaftCore] Harmony PatchAll failed: " + ex);
+            }
 
             gameObject.AddComponent<MultiRaftDebugOverlay>();
+            gameObject.AddComponent<PlanarBeaconUI>();
 
             ModLog.Info($"[{PluginInfo.Name}] v{PluginInfo.Version} initialized (ShipScope v2 architecture).");
         }

@@ -75,6 +75,10 @@ namespace MultiRaftCore.UI
                         : "ChatManager not ready yet.";
                 }
             }
+            if (GUILayout.Button("跨世界船坞", GUILayout.Height(26f)))
+            {
+                PlanarBeaconUI.OpenForShip(ShipRegistry.LocalPlayerShipId);
+            }
             GUILayout.EndHorizontal();
 
             GUILayout.Space(4f);

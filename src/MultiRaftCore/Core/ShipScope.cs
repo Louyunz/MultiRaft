@@ -33,6 +33,9 @@ namespace MultiRaftCore.Core
             public AccessTools.FieldRef<List<EngineControls>> AllEngineControls;
             public AccessTools.FieldRef<bool> EngineControlsAnchorsAreDown;
 
+            public AccessTools.FieldRef<Dictionary<Vector3, Pipe>> PipeGroupAllPipes;
+            public AccessTools.FieldRef<Dictionary<TileBitmaskType, List<BitmaskTile>>> BitmaskTiles;
+
             private static AccessTools.FieldRef<T> Bind<T>(Type type, string fieldName)
             {
                 FieldInfo fi = AccessTools.Field(type, fieldName);
@@ -72,7 +75,9 @@ namespace MultiRaftCore.Core
                     RaftDirection = Bind<Vector3>(typeof(Raft), "direction"),
                     ThrowableAnchorRaft = Bind<Raft>(typeof(Anchor_Throwable_Stand), "raft"),
                     AllEngineControls = Bind<List<EngineControls>>(typeof(EngineControls), "AllEngineControls"),
-                    EngineControlsAnchorsAreDown = Bind<bool>(typeof(EngineControls), "AnchorsAreDown")
+                    EngineControlsAnchorsAreDown = Bind<bool>(typeof(EngineControls), "AnchorsAreDown"),
+                    PipeGroupAllPipes = Bind<Dictionary<Vector3, Pipe>>(typeof(PipeGroupManager), "allPipes"),
+                    BitmaskTiles = Bind<Dictionary<TileBitmaskType, List<BitmaskTile>>>(typeof(TileBitmaskManager), "tileDictionary")
                 };
             }
         }
@@ -90,6 +95,11 @@ namespace MultiRaftCore.Core
             {
                 ShipState s = new ShipState();
                 if (_b.LockedBuildPivot != null) s.LockedBuildPivot = _b.LockedBuildPivot();
+                if (s.LockedBuildPivot == null)
+                {
+                    GameManager gm = SingletonGeneric<GameManager>.Singleton;
+                    if (gm != null) s.LockedBuildPivot = gm.lockedPivot;
+                }
                 s.Raft = ComponentManager<Raft>.Value;
                 s.RaftBounds = ComponentManager<RaftBounds>.Value;
                 s.RaftCollisionManager = ComponentManager<RaftCollisionManager>.Value;
@@ -107,12 +117,19 @@ namespace MultiRaftCore.Core
                 if (_b.ThrowableAnchorRaft != null) s.ThrowableAnchorRaft = _b.ThrowableAnchorRaft();
                 if (_b.AllEngineControls != null) s.AllEngineControls = _b.AllEngineControls();
                 if (_b.EngineControlsAnchorsAreDown != null) s.EngineControlsAnchorsAreDown = _b.EngineControlsAnchorsAreDown();
+                if (_b.PipeGroupAllPipes != null) s.PipeGroupAllPipes = _b.PipeGroupAllPipes();
+                if (_b.BitmaskTiles != null) s.BitmaskTiles = _b.BitmaskTiles();
                 return s;
             }
 
             public void ApplyGlobals(ShipState s)
             {
                 if (_b.LockedBuildPivot != null) _b.LockedBuildPivot() = s.LockedBuildPivot;
+                GameManager gm = SingletonGeneric<GameManager>.Singleton;
+                if (gm != null && s.LockedBuildPivot != null)
+                {
+                    gm.lockedPivot = s.LockedBuildPivot;
+                }
                 ComponentManager<Raft>.Value = s.Raft;
                 ComponentManager<RaftBounds>.Value = s.RaftBounds;
                 ComponentManager<RaftCollisionManager>.Value = s.RaftCollisionManager;
@@ -130,6 +147,8 @@ namespace MultiRaftCore.Core
                 if (_b.ThrowableAnchorRaft != null) _b.ThrowableAnchorRaft() = s.ThrowableAnchorRaft;
                 if (_b.AllEngineControls != null) _b.AllEngineControls() = s.AllEngineControls ?? new List<EngineControls>();
                 if (_b.EngineControlsAnchorsAreDown != null) _b.EngineControlsAnchorsAreDown() = s.EngineControlsAnchorsAreDown;
+                if (_b.PipeGroupAllPipes != null) _b.PipeGroupAllPipes() = s.PipeGroupAllPipes ?? new Dictionary<Vector3, Pipe>();
+                if (_b.BitmaskTiles != null) _b.BitmaskTiles() = s.BitmaskTiles ?? new Dictionary<TileBitmaskType, List<BitmaskTile>>();
             }
 
             public void WriteBack(ShipState liveSnapshot, ShipState targetShipState)

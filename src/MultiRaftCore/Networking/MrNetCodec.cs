@@ -126,7 +126,7 @@ namespace MultiRaftCore.Networking
         public static bool TryDecodeShipTable(string body, out List<ShipTableEntry> entries)
         {
             entries = new List<ShipTableEntry>();
-            if (string.IsNullOrEmpty(body))
+            if (body == null)
             {
                 return false;
             }

@@ -8,6 +8,8 @@ namespace MultiRaftCore.Core
         public ushort ShipId { get; }
         public ulong OwnerSteamId { get; set; }
         public byte FactionId { get; set; }
+        public string BlueprintId { get; set; }
+        public string ShipName { get; set; }
         public bool IsHostShip => ShipId == 0;
 
         public GameObject RootObject { get; set; }

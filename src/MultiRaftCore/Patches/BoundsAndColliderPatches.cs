@@ -325,6 +325,11 @@ namespace MultiRaftCore.Patches
         [HarmonyPrefix]
         private static void Block_OnDestroy_Prefix(Block __instance, out ShipScope __state)
         {
+            if (GameManager.IsLeavingGame || GameManager.IsQuittingGame)
+            {
+                __state = default(ShipScope);
+                return;
+            }
             __state = __instance != null ? ShipScope.Enter(ShipRegistry.GetShip(__instance.transform)) : default(ShipScope);
         }
 

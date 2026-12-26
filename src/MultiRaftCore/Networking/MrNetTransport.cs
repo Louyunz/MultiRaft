@@ -23,12 +23,30 @@ namespace MultiRaftCore.Networking
         private static readonly FieldInfo ConsolidatorBlockMapField =
             AccessTools.Field(typeof(BlockCollisionConsolidator), "blockMap");
 
+        private struct OutboundChunk
+        {
+            public bool ToHost;
+            public Network_UserId TargetId;
+            public string Packet;
+            public string TransferId;
+            public int Index;
+            public int Total;
+        }
+
+        private const int MaxChunksPerTick = 4;
+
         private static bool _clientRequestedSync;
         private static float _clientRetryTimer = 0.5f;
         private static int _clientRetryCount;
         private static readonly MrNetCodec.ChunkReassembler _blueprintReassembler = new MrNetCodec.ChunkReassembler();
+        private static readonly Queue<OutboundChunk> _outboundChunks = new Queue<OutboundChunk>();
 
-        public static event Action<string, byte[]> OnBlueprintReceived;
+        public static string TransferStatusText { get; private set; } = string.Empty;
+        public static bool IsTransferBusy => _outboundChunks.Count > 0;
+
+        public static event Action<Network_UserId, string, byte[]> OnBlueprintReceived;
+        public static event Action<string, bool, ushort, string> OnBlueprintResult;
+        public static event Action<Network_UserId, ushort, bool> OnHomeRequestReceived;
 
         public static void ResetSession()
         {
@@ -36,6 +54,8 @@ namespace MultiRaftCore.Networking
             _clientRetryTimer = 1.0f;
             _clientRetryCount = 0;
             _blueprintReassembler.Clear();
+            _outboundChunks.Clear();
+            TransferStatusText = string.Empty;
         }
 
         public static void OnJoinGame()
@@ -53,6 +73,9 @@ namespace MultiRaftCore.Networking
             {
                 return;
             }
+
+            DrainOutboundChunks();
+
             if (Raft_Network.IsHost || !Raft_Network.WorldHasBeenRecieved)
             {
                 return;
@@ -337,6 +360,104 @@ namespace MultiRaftCore.Networking
             }
         }
 
+        public static void QueueBlueprintToHost(string transferId, byte[] rawPayload)
+        {
+            if (Raft_Network.IsHost)
+            {
+                return;
+            }
+            List<string> packets = MrNetCodec.EncodeBlueprintChunks(transferId, rawPayload, MrNetCodec.BlueprintChunkBytes);
+            for (int i = 0; i < packets.Count; i++)
+            {
+                _outboundChunks.Enqueue(new OutboundChunk
+                {
+                    ToHost = true,
+                    Packet = packets[i],
+                    TransferId = transferId,
+                    Index = i + 1,
+                    Total = packets.Count
+                });
+            }
+            TransferStatusText = $"正在上传蓝图... (0/{packets.Count})";
+        }
+
+        public static void QueueBlueprintToPlayer(Network_UserId targetId, string transferId, byte[] rawPayload)
+        {
+            List<string> packets = MrNetCodec.EncodeBlueprintChunks(transferId, rawPayload, MrNetCodec.BlueprintChunkBytes);
+            for (int i = 0; i < packets.Count; i++)
+            {
+                _outboundChunks.Enqueue(new OutboundChunk
+                {
+                    ToHost = false,
+                    TargetId = targetId,
+                    Packet = packets[i],
+                    TransferId = transferId,
+                    Index = i + 1,
+                    Total = packets.Count
+                });
+            }
+            TransferStatusText = $"正在下发蓝图... (0/{packets.Count})";
+        }
+
+        public static void SendBlueprintResult(Network_UserId targetId, string reqId, bool ok, ushort shipId, string message)
+        {
+            string safeMsg = string.IsNullOrEmpty(message)
+                ? string.Empty
+                : message.Replace('|', '/').Replace('\r', ' ').Replace('\n', ' ');
+            string payload = $"BP_RESULT|{reqId}|{(ok ? "OK" : "ERR")}|{shipId}|{safeMsg}";
+            SendToPlayer(targetId, payload);
+        }
+
+        public static void SendHomeRequestToHost(ushort shipId, bool despawn)
+        {
+            if (Raft_Network.IsHost)
+            {
+                return;
+            }
+            SendToHost($"BP_HOME_REQ|{shipId}|{(despawn ? 1 : 0)}");
+        }
+
+        public static void BroadcastShipDespawn(ushort shipId)
+        {
+            if (!Raft_Network.IsHost || shipId == 0)
+            {
+                return;
+            }
+            BroadcastToClients($"SHIP_DESPAWN|{shipId}");
+        }
+
+        private static void DrainOutboundChunks()
+        {
+            if (_outboundChunks.Count == 0)
+            {
+                return;
+            }
+            Raft_Network net = ComponentManager<Raft_Network>.Value;
+            ChatManager chat = ComponentManager<ChatManager>.Value;
+            if (net == null || chat == null || chat.BehaviourIndex == 0)
+            {
+                return;
+            }
+
+            int sent = 0;
+            while (sent < MaxChunksPerTick && _outboundChunks.Count > 0)
+            {
+                OutboundChunk c = _outboundChunks.Dequeue();
+                if (c.ToHost)
+                {
+                    SendToHost(c.Packet);
+                }
+                else
+                {
+                    SendToPlayer(c.TargetId, c.Packet);
+                }
+                TransferStatusText = _outboundChunks.Count > 0
+                    ? $"正在传输蓝图分片 ({c.Index}/{c.Total})..."
+                    : $"蓝图传输完成 ({c.Total}/{c.Total})";
+                sent++;
+            }
+        }
+
         public static bool TryHandleIncomingPacket(string rawMessage, Network_UserId remoteId)
         {
             if (string.IsNullOrEmpty(rawMessage) || !rawMessage.StartsWith(MrNetCodec.PacketPrefix, StringComparison.Ordinal))
@@ -386,7 +507,28 @@ namespace MultiRaftCore.Networking
                         break;
 
                     case "BP_CHUNK":
-                        HandleBlueprintChunk(rest);
+                        HandleBlueprintChunk(rest, remoteId);
+                        break;
+
+                    case "BP_RESULT":
+                        if (!Raft_Network.IsHost)
+                        {
+                            HandleBlueprintResult(rest);
+                        }
+                        break;
+
+                    case "BP_HOME_REQ":
+                        if (Raft_Network.IsHost)
+                        {
+                            HandleHomeRequest(rest, remoteId);
+                        }
+                        break;
+
+                    case "SHIP_DESPAWN":
+                        if (!Raft_Network.IsHost)
+                        {
+                            HandleShipDespawn(rest);
+                        }
                         break;
                 }
             }
@@ -739,7 +881,7 @@ namespace MultiRaftCore.Networking
             }
         }
 
-        private static void HandleBlueprintChunk(string rest)
+        private static void HandleBlueprintChunk(string rest, Network_UserId remoteId)
         {
             string[] parts = rest.Split('|');
             if (parts.Length < 3)
@@ -752,11 +894,53 @@ namespace MultiRaftCore.Networking
             {
                 return;
             }
+            TransferStatusText = $"正在接收蓝图分片 ({chunkIdx + 1}/{totalChunks})...";
             byte[] data = string.IsNullOrEmpty(parts[2]) ? new byte[0] : Convert.FromBase64String(parts[2]);
             byte[] complete;
             if (_blueprintReassembler.AddChunk(transferId, chunkIdx, totalChunks, data, out complete))
             {
-                OnBlueprintReceived?.Invoke(transferId, complete);
+                TransferStatusText = "蓝图接收完成";
+                OnBlueprintReceived?.Invoke(remoteId, transferId, complete);
+            }
+        }
+
+        private static void HandleBlueprintResult(string rest)
+        {
+            string[] parts = rest.Split(new[] { '|' }, 4);
+            if (parts.Length < 4)
+            {
+                return;
+            }
+            string reqId = parts[0];
+            bool ok = parts[1] == "OK";
+            ushort shipId;
+            ushort.TryParse(parts[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out shipId);
+            string msg = parts[3];
+            OnBlueprintResult?.Invoke(reqId, ok, shipId, msg);
+        }
+
+        private static void HandleHomeRequest(string rest, Network_UserId remoteId)
+        {
+            string[] parts = rest.Split('|');
+            if (parts.Length < 2)
+            {
+                return;
+            }
+            ushort shipId;
+            if (!ushort.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out shipId))
+            {
+                return;
+            }
+            bool despawn = parts[1] == "1";
+            OnHomeRequestReceived?.Invoke(remoteId, shipId, despawn);
+        }
+
+        private static void HandleShipDespawn(string rest)
+        {
+            ushort shipId;
+            if (ushort.TryParse(rest, NumberStyles.Integer, CultureInfo.InvariantCulture, out shipId) && shipId != 0)
+            {
+                ShipFactory.DestroyGuestShip(shipId);
             }
         }
 

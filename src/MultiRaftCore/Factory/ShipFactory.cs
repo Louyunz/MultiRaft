@@ -273,7 +273,9 @@ namespace MultiRaftCore.Factory
                 RaftDirection = new Vector3(0f, 0f, 1f),
                 ThrowableAnchorRaft = cloneRaft,
                 AllEngineControls = new List<EngineControls>(),
-                EngineControlsAnchorsAreDown = false
+                EngineControlsAnchorsAreDown = false,
+                PipeGroupAllPipes = new Dictionary<Vector3, Pipe>(),
+                BitmaskTiles = new Dictionary<TileBitmaskType, List<BitmaskTile>>()
             };
 
             ShipInstance ship = new ShipInstance(shipId, ownerSteamId, factionId, state)
@@ -434,6 +436,96 @@ namespace MultiRaftCore.Factory
                     ShipRegistry.PopPendingShipId();
                 }
             }
+        }
+
+        public static bool DestroyGuestShip(ushort shipId)
+        {
+            if (shipId == 0)
+            {
+                return false;
+            }
+            ShipInstance ship = ShipRegistry.GetShip(shipId);
+            if (ship == null)
+            {
+                return false;
+            }
+
+            ShipInstance host = ShipRegistry.EnsureHostShip();
+            Transform hostPivot = host != null ? host.LockedPivot : null;
+
+            // Safely unparent any local/remote players standing on this guest ship.
+            Network_Player[] allPlayers = UnityEngine.Object.FindObjectsOfType<Network_Player>();
+            if (allPlayers != null)
+            {
+                for (int i = 0; i < allPlayers.Length; i++)
+                {
+                    Network_Player p = allPlayers[i];
+                    if (p == null) continue;
+                    ushort pShip = ShipRegistry.GetShipId(p.transform);
+                    if (pShip == shipId)
+                    {
+                        p.transform.SetParent(null, true);
+                        if (p.PersonController != null && hostPivot != null)
+                        {
+                            BoardingPatches.SetPersonLockedPivot(p.PersonController, hostPivot);
+                        }
+                        if (p.IsLocalPlayer)
+                        {
+                            ShipRegistry.LocalPlayerShipId = 0;
+                        }
+                        ShipRegistry.SetPlayerShip(p.steamID.Id, 0);
+                    }
+                }
+            }
+
+            // Destroy blocks belonging to this guest ship and prune placedBlocks.
+            List<Block> placed = BlockCreator.GetPlacedBlocks();
+            int removedBlocks = 0;
+            if (placed != null)
+            {
+                for (int i = placed.Count - 1; i >= 0; i--)
+                {
+                    Block b = placed[i];
+                    if (b == null)
+                    {
+                        placed.RemoveAt(i);
+                        continue;
+                    }
+                    ushort bShip = ShipRegistry.GetShipId(b.transform);
+                    if (bShip == 0)
+                    {
+                        bShip = ShipRegistry.LookupBlockShipId(b.ObjectIndex);
+                    }
+                    if (bShip == shipId)
+                    {
+                        if (b.networkedBehaviour != null)
+                        {
+                            NetworkUpdateManager.RemoveBehaviour(b.networkedBehaviour);
+                        }
+                        ShipRegistry.RemoveBlockShip(b.ObjectIndex);
+                        placed.RemoveAt(i);
+                        UnityEngine.Object.Destroy(b.gameObject);
+                        removedBlocks++;
+                    }
+                }
+            }
+
+            if (ship.RootObject != null)
+            {
+                UnityEngine.Object.Destroy(ship.RootObject);
+            }
+            for (int j = 0; j < ship.ExtraOwnedRoots.Count; j++)
+            {
+                if (ship.ExtraOwnedRoots[j] != null)
+                {
+                    UnityEngine.Object.Destroy(ship.ExtraOwnedRoots[j]);
+                }
+            }
+
+            ShipRegistry.UnregisterShip(shipId);
+            Physics.SyncTransforms();
+            ModLog.Info($"[ShipFactory] Destroyed guest ship #{shipId} ({removedBlocks} block(s)).");
+            return true;
         }
 
         public static int DestroyAllGuestShips()

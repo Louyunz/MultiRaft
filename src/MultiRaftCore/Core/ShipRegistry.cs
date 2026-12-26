@@ -108,7 +108,7 @@ namespace MultiRaftCore.Core
 
         public static void AttachMarker(Transform t, ushort shipId)
         {
-            if (t == null)
+            if (t == null || !t || t.gameObject == null)
             {
                 return;
             }

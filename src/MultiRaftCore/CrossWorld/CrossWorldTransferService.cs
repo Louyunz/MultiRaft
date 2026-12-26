@@ -22,6 +22,7 @@ namespace MultiRaftCore.CrossWorld
     {
         private const int CreateBlockBatchSize = 200;
         private static bool _initialized;
+        private static readonly Dictionary<ulong, float> _pendingDisconnectDespawns = new Dictionary<ulong, float>();
 
         public static string LastStatusMessage { get; internal set; } = "就绪";
 
@@ -31,9 +32,19 @@ namespace MultiRaftCore.CrossWorld
         public static event Action<ShipInstance, Dictionary<string, string>> OnExportShipSnapshot;
 
         /// <summary>
+        /// Reflection-friendly export hook using only BCL + Unity types (zero hard dependency for companion mods).
+        /// </summary>
+        public static event Action<ushort, Transform, Dictionary<string, string>> OnExportShipSnapshotCompat;
+
+        /// <summary>
         /// Extension hook for companion mods to restore ship-scoped snapshots using oldObjectIndex -> newObjectIndex remap.
         /// </summary>
         public static event Action<ShipInstance, IReadOnlyDictionary<uint, uint>, IReadOnlyDictionary<string, string>> OnImportShipSnapshot;
+
+        /// <summary>
+        /// Reflection-friendly import hook using only BCL + Unity types (zero hard dependency for companion mods).
+        /// </summary>
+        public static event Action<ushort, Transform, Dictionary<uint, uint>, Dictionary<string, string>> OnImportShipSnapshotCompat;
 
         /// <summary>
         /// Fired when local blueprint files on disk change (save/home-sync/delete) so UI can refresh.
@@ -62,6 +73,135 @@ namespace MultiRaftCore.CrossWorld
             MrNetTransport.OnHomeRequestReceived += HandleHomeRequestOnHost;
         }
 
+        public static void ResetSession()
+        {
+            _pendingDisconnectDespawns.Clear();
+        }
+
+        public static void NotifyClientDisconnected(ulong userId)
+        {
+            if (!Raft_Network.IsHost || userId == 0uL)
+            {
+                return;
+            }
+            if (MultiRaftConfig.DespawnGuestShipsOnDisconnect != null && !MultiRaftConfig.DespawnGuestShipsOnDisconnect.Value)
+            {
+                return;
+            }
+
+            Raft_Network net = ComponentManager<Raft_Network>.Value;
+            ulong hostId = net != null ? net.LocalSteamID.Id : 0uL;
+            if (userId == hostId)
+            {
+                return;
+            }
+
+            List<ShipInstance> guests = ShipRegistry.GetGuestShipsSnapshot();
+            bool ownsAny = false;
+            for (int i = 0; i < guests.Count; i++)
+            {
+                if (guests[i] != null && guests[i].OwnerSteamId == userId)
+                {
+                    ownsAny = true;
+                    break;
+                }
+            }
+            if (!ownsAny)
+            {
+                return;
+            }
+
+            float grace = MultiRaftConfig.DisconnectDespawnGraceSeconds != null
+                ? Mathf.Max(0f, MultiRaftConfig.DisconnectDespawnGraceSeconds.Value)
+                : 15f;
+            _pendingDisconnectDespawns[userId] = grace;
+            ModLog.Info($"[CrossWorld] Client {userId} disconnected; scheduling guest ship despawn in {grace:F0}s.");
+        }
+
+        public static void NotifyClientConnected(ulong userId)
+        {
+            if (userId == 0uL)
+            {
+                return;
+            }
+            if (_pendingDisconnectDespawns.Remove(userId))
+            {
+                ModLog.Info($"[CrossWorld] Client {userId} reconnected; cancelled pending guest ship despawn.");
+            }
+        }
+
+        public static void TickHostCleanup(float dt)
+        {
+            if (!Raft_Network.IsHost || Raft_Network.InMenuScene || _pendingDisconnectDespawns.Count == 0 || dt <= 0f)
+            {
+                return;
+            }
+
+            List<ulong> keys = new List<ulong>(_pendingDisconnectDespawns.Keys);
+            List<ulong> expired = null;
+            for (int i = 0; i < keys.Count; i++)
+            {
+                ulong uid = keys[i];
+                float remaining = _pendingDisconnectDespawns[uid] - dt;
+                if (remaining <= 0f)
+                {
+                    if (expired == null) expired = new List<ulong>();
+                    expired.Add(uid);
+                }
+                else
+                {
+                    _pendingDisconnectDespawns[uid] = remaining;
+                }
+            }
+
+            if (expired == null)
+            {
+                return;
+            }
+
+            Raft_Network net = ComponentManager<Raft_Network>.Value;
+            for (int i = 0; i < expired.Count; i++)
+            {
+                ulong uid = expired[i];
+                _pendingDisconnectDespawns.Remove(uid);
+
+                bool stillOnline = false;
+                if (net != null && net.remoteUsers != null)
+                {
+                    foreach (KeyValuePair<Network_UserId, Network_Player> kv in net.remoteUsers)
+                    {
+                        if (kv.Key.Id == uid)
+                        {
+                            stillOnline = true;
+                            break;
+                        }
+                    }
+                }
+                if (stillOnline)
+                {
+                    continue;
+                }
+
+                List<ShipInstance> guests = ShipRegistry.GetGuestShipsSnapshot();
+                int removedCount = 0;
+                for (int j = 0; j < guests.Count; j++)
+                {
+                    ShipInstance g = guests[j];
+                    if (g != null && g.OwnerSteamId == uid)
+                    {
+                        ushort gid = g.ShipId;
+                        ShipFactory.DestroyGuestShip(gid);
+                        MrNetTransport.BroadcastShipDespawn(gid);
+                        removedCount++;
+                    }
+                }
+                if (removedCount > 0)
+                {
+                    ModLog.Info($"[CrossWorld] Auto-despawned {removedCount} abandoned guest ship(s) for offline client {uid}.");
+                }
+            }
+        }
+
         public static void OnPlanarBeaconPlaced(ShipInstance ship)
         {
             if (ship == null)
@@ -82,7 +222,7 @@ namespace MultiRaftCore.CrossWorld
             }
         }
 
-        public static void AutoSaveLocalBeaconShips()
+        public static void AutoSaveLocalBeaconShips(bool onlyDirty = false)
         {
             if (!Raft_Network.IsHost)
             {
@@ -98,6 +238,7 @@ namespace MultiRaftCore.CrossWorld
                 if (s == null) continue;
                 bool ownedByLocal = s.IsHostShip || s.OwnerSteamId == 0uL || s.OwnerSteamId == localId;
                 if (!ownedByLocal) continue;
+                if (onlyDirty && !s.IsBlueprintDirty) continue;
                 if (!PlanarBeaconNode.HasBeaconOnShip(s.ShipId)) continue;
 
                 string status;
@@ -123,6 +264,10 @@ namespace MultiRaftCore.CrossWorld
             try
             {
                 ShipBlueprintStorage.SaveBlueprint(bp);
+                if (ship != null)
+                {
+                    ship.IsBlueprintDirty = false;
+                }
                 statusMsg = $"已保存船只档案「{bp.Meta.ShipName}」({bp.Meta.BlockCount} 方块)";
                 LastStatusMessage = statusMsg;
                 VoyageManager.NotifyShipSaved(bp.Meta.ShipName, false);
@@ -303,6 +448,14 @@ namespace MultiRaftCore.CrossWorld
             {
                 ModLog.Warning("[CrossWorld] OnExportShipSnapshot listener error: " + ex.Message);
             }
+            try
+            {
+                OnExportShipSnapshotCompat?.Invoke(ship.ShipId, ship.LockedPivot, modSnapshots);
+            }
+            catch (Exception ex)
+            {
+                ModLog.Warning("[CrossWorld] OnExportShipSnapshotCompat listener error: " + ex.Message);
+            }
 
             Raft_Network net = ComponentManager<Raft_Network>.Value;
             ulong ownerId = ship.OwnerSteamId != 0uL
@@ -459,10 +612,59 @@ namespace MultiRaftCore.CrossWorld
             ShipInstance hostShip = ShipRegistry.EnsureHostShip();
             Vector3 hostPos = hostShip != null ? hostShip.Position : Vector3.zero;
             Vector3 hostRight = hostShip != null && hostShip.Raft != null ? hostShip.Raft.transform.right : Vector3.right;
+            Vector3 hostFwd = hostShip != null && hostShip.Raft != null ? hostShip.Raft.transform.forward : Vector3.forward;
             float hostRotY = hostShip != null ? hostShip.RotationY : 0f;
             float stepOffset = MultiRaftConfig.DefaultSpawnOffsetMeters != null ? MultiRaftConfig.DefaultSpawnOffsetMeters.Value : 18f;
-            int activeGuestCount = ShipRegistry.GetGuestShipsSnapshot().Count;
-            Vector3 spawnPos = hostPos + hostRight * (stepOffset * (activeGuestCount + 1));
+
+            // Compute incoming blueprint XZ footprint from actual block extents.
+            List<float> bpXs = new List<float>(records.Count);
+            List<float> bpZs = new List<float>(records.Count);
+            for (int i = 0; i < records.Count; i++)
+            {
+                RGD_Block rb = records[i] as RGD_Block;
+                if (rb != null)
+                {
+                    bpXs.Add(rb.LocalBlockPosition.x);
+                    bpZs.Add(rb.LocalBlockPosition.z);
+                }
+            }
+            ShipSpawnPlacement.FootprintXZ incomingFp = ShipSpawnPlacement.ComputeBlueprintFootprint(bpXs, bpZs);
+
+            // Compute existing ships' bounding radii so wide hulls never overlap on spawn.
+            List<ShipInstance> allShips = ShipRegistry.GetAllShipsSnapshot();
+            List<ShipSpawnPlacement.ExistingShipFootprint> existingFootprints =
+                new List<ShipSpawnPlacement.ExistingShipFootprint>(allShips.Count);
+            float hostRadius = 4.5f;
+            for (int i = 0; i < allShips.Count; i++)
+            {
+                ShipInstance es = allShips[i];
+                if (es == null) continue;
+                float r = EstimateShipRadiusXZ(es);
+                if (es.IsHostShip)
+                {
+                    hostRadius = r;
+                }
+                Vector3 ep = es.Position;
+                existingFootprints.Add(new ShipSpawnPlacement.ExistingShipFootprint(ep.x, ep.z, r));
+            }
+
+            float spawnX, spawnZ;
+            int obsMask = LayerMasks.MASK_Obstruction.value;
+            ShipSpawnPlacement.TryChooseSpawnPosition(
+                hostPos.x, hostPos.z,
+                hostRight.x, hostRight.z,
+                hostFwd.x, hostFwd.z,
+                hostRadius,
+                incomingFp.Radius,
+                existingFootprints,
+                minGapMeters: 8.0f,
+                baseStepOffset: stepOffset,
+                isWaterClear: (cx, cz, rad) =>
+                    !Physics.CheckSphere(new Vector3(cx, 1.0f, cz), Mathf.Min(rad, 45f), obsMask, QueryTriggerInteraction.Ignore),
+                out spawnX,
+                out spawnZ);
+            Vector3 spawnPos = new Vector3(spawnX, hostPos.y, spawnZ);
+            ModLog.Info($"[CrossWorld] Spawn placement for '{data.Meta.ShipName}': radius={incomingFp.Radius:F1}m, hostR={hostRadius:F1}m, pos=({spawnX:F1}, {spawnZ:F1}).");
 
             ushort newShipId = ShipRegistry.AllocateShipId();
             ShipInstance newShip = ShipFactory.CreateGuestShip(
@@ -576,6 +778,14 @@ namespace MultiRaftCore.CrossWorld
                     catch (Exception ex)
                     {
                         ModLog.Warning("[CrossWorld] OnImportShipSnapshot listener error: " + ex.Message);
+                    }
+                    try
+                    {
+                        OnImportShipSnapshotCompat?.Invoke(newShip.ShipId, newShip.LockedPivot, oldToNew, data.ModSnapshots);
+                    }
+                    catch (Exception ex)
+                    {
+                        ModLog.Warning("[CrossWorld] OnImportShipSnapshotCompat listener error: " + ex.Message);
                     }
 
                     if (newShip.RaftBounds != null)
@@ -759,6 +969,15 @@ namespace MultiRaftCore.CrossWorld
                         ? meta.ShipName
                         : bpId;
                     VoyageManager.NotifyShipSaved(name, isHomeSilent);
+                    List<ShipInstance> localShips = ShipRegistry.GetAllShipsSnapshot();
+                    for (int i = 0; i < localShips.Count; i++)
+                    {
+                        ShipInstance ls = localShips[i];
+                        if (ls != null && (ls.BlueprintId == bpId || ls.ShipId == VoyageManager.ActiveVoyageShipId))
+                        {
+                            ls.IsBlueprintDirty = false;
+                        }
+                    }
                     if (!isHomeSilent)
                     {
                         LastStatusMessage = $"已将船只「{name}」回写保存至本地跨世界船坞。";
@@ -996,6 +1215,38 @@ namespace MultiRaftCore.CrossWorld
                 }
                 // Deliberately skip RestoreAnchor / RestoreAnchorThrowable so anchors stay cleanly raised in the target world.
             }
+        }
+
+        private static float EstimateShipRadiusXZ(ShipInstance ship)
+        {
+            if (ship == null)
+            {
+                return 4.5f;
+            }
+            if (ship.RaftBounds != null && (ship.RaftBounds.Width > 0.1f || ship.RaftBounds.Length > 0.1f))
+            {
+                float w = Mathf.Max(ship.RaftBounds.Width, 1.5f);
+                float l = Mathf.Max(ship.RaftBounds.Length, 1.5f);
+                return Mathf.Max(4.0f, Mathf.Sqrt(w * w + l * l) * 0.5f);
+            }
+            if (ship.LockedPivot != null && ship.LockedPivot.childCount > 0)
+            {
+                List<float> xs = new List<float>(ship.LockedPivot.childCount);
+                List<float> zs = new List<float>(ship.LockedPivot.childCount);
+                for (int i = 0; i < ship.LockedPivot.childCount; i++)
+                {
+                    Transform child = ship.LockedPivot.GetChild(i);
+                    if (child == null) continue;
+                    Vector3 lp = child.localPosition;
+                    xs.Add(lp.x);
+                    zs.Add(lp.z);
+                }
+                if (xs.Count > 0)
+                {
+                    return Mathf.Max(4.0f, ShipSpawnPlacement.ComputeBlueprintFootprint(xs, zs).Radius);
+                }
+            }
+            return 4.5f;
         }
 
         private static bool IsMoreDerived(Type candidate, Type existing)

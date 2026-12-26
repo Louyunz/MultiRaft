@@ -50,6 +50,11 @@ namespace MultiRaftCore.CrossWorld
         private static float _settleTimer;
         private static bool _snapshotArrived;
         private static ushort _targetBoardShipId;
+        private static bool _createEndReceived;
+        private static float _boardingPostEndDelay;
+        private static bool _joinEventsSubscribed;
+        private static Raft_Network _subscribedCrossplayNet;
+        private static bool _tcpSawConnecting;
 
         private static float _autoSaveTimer = 30f;
         private static float _lastSaveRealtime = -999f;
@@ -71,6 +76,7 @@ namespace MultiRaftCore.CrossWorld
             _initialized = true;
             CrossWorldTransferService.OnClientSummonSucceeded += HandleClientSummonSucceeded;
             CrossWorldTransferService.OnClientSummonFailed += HandleClientSummonFailed;
+            BuildPatches.OnClientBlockCreateEnded += HandleClientBlockCreateEnded;
             _autoSaveTimer = GetConfiguredInterval();
         }
 
@@ -237,6 +243,9 @@ namespace MultiRaftCore.CrossWorld
             _pendingPassword = password ?? string.Empty;
             _targetBoardShipId = 0;
             _snapshotArrived = false;
+            _createEndReceived = false;
+            _boardingPostEndDelay = 0f;
+            _tcpSawConnecting = false;
             _phaseTimer = 0f;
             _settleTimer = 0f;
 
@@ -330,7 +339,7 @@ namespace MultiRaftCore.CrossWorld
                     if (_autoSaveTimer <= 0f)
                     {
                         _autoSaveTimer = interval;
-                        TriggerImmediateShipSave(silent: true);
+                        TriggerImmediateShipSave(silent: true, force: false);
                     }
                 }
             }
@@ -388,6 +397,8 @@ namespace MultiRaftCore.CrossWorld
                         {
                             string err = null;
                             bool started = false;
+                            _tcpSawConnecting = false;
+                            SubscribeJoinEvents();
                             if (_targetKind == VoyageTargetKind.SteamFriend)
                             {
                                 started = SteamFriendDiscovery.TryJoinSteamFriend(_targetFriendId, _pendingPassword, out err);
@@ -422,6 +433,25 @@ namespace MultiRaftCore.CrossWorld
 
                 case VoyagePhase.ConnectingToTarget:
                 {
+                    if (_targetKind == VoyageTargetKind.TcpServer)
+                    {
+                        if (DirectClientBridge.IsConnecting)
+                        {
+                            _tcpSawConnecting = true;
+                        }
+                        if ((_tcpSawConnecting || _phaseTimer >= 3.0f)
+                            && !DirectClientBridge.IsConnecting
+                            && !DirectClientBridge.IsDirectActive
+                            && Raft_Network.InMenuScene)
+                        {
+                            string detail = DirectClientBridge.LastStatusMessage;
+                            ResetVoyage(string.IsNullOrEmpty(detail)
+                                ? $"TCP 服务器 {_targetDisplayLabel} 连接失败。"
+                                : $"TCP 连接失败：{detail}");
+                            return;
+                        }
+                    }
+
                     if (_phaseTimer > 60f)
                     {
                         ResetVoyage($"连接 {_targetDisplayLabel} 超时，请确认对方已开房或服务器可达。");
@@ -435,6 +465,9 @@ namespace MultiRaftCore.CrossWorld
                             _settleTimer += dt;
                             if (_settleTimer >= 0.8f)
                             {
+                                UnsubscribeJoinEvents();
+                                _createEndReceived = false;
+                                _boardingPostEndDelay = 0f;
                                 string summonMsg;
                                 if (!CrossWorldTransferService.SummonBlueprint(_pendingBlueprintId, replaceExistingOwnShip: true, out summonMsg))
                                 {
@@ -468,18 +501,24 @@ namespace MultiRaftCore.CrossWorld
 
                 case VoyagePhase.BoardingSummonedShip:
                 {
-                    if (_phaseTimer > 10f)
+                    if (_phaseTimer > 12f)
                     {
                         ResetVoyage($"船只「{_pendingShipName}」已召唤，但自动登舰超时。");
                         return;
                     }
                     ShipInstance ship = ShipRegistry.GetShip(_targetBoardShipId);
-                    if (ship != null && ship.LockedPivot != null && ship.LockedPivot.childCount > 1)
+                    if (ship != null && ship.LockedPivot != null && ship.LockedPivot.childCount > 1
+                        && (_createEndReceived || _phaseTimer >= 4.0f))
                     {
+                        _boardingPostEndDelay += dt;
+                        if (_boardingPostEndDelay < 0.15f)
+                        {
+                            break;
+                        }
                         TeleportLocalPlayerOntoShip(ship);
                         ActiveVoyageShipId = ship.ShipId;
                         string doneName = string.IsNullOrEmpty(ship.ShipName) ? _pendingShipName : ship.ShipName;
-                        ModLog.Info($"[VoyageManager] Arrived and boarded ship #{ship.ShipId} ('{doneName}').");
+                        ModLog.Info($"[VoyageManager] Arrived and boarded ship #{ship.ShipId} ('{doneName}', createEnd={_createEndReceived}).");
                         ResetVoyage($"已携船「{doneName}」抵达并登舰！(船 #{ship.ShipId})");
                     }
                     break;
@@ -508,6 +547,101 @@ namespace MultiRaftCore.CrossWorld
             ResetVoyage("召唤失败：" + message);
         }
 
+        private static void HandleClientBlockCreateEnded()
+        {
+            if (_phase == VoyagePhase.SummoningShip || _phase == VoyagePhase.BoardingSummonedShip)
+            {
+                _createEndReceived = true;
+            }
+        }
+
+        private static void SubscribeJoinEvents()
+        {
+            UnsubscribeJoinEvents();
+            Raft_Network.OnJoinResult += HandleSteamJoinResult;
+            _joinEventsSubscribed = true;
+
+            Raft_Network net = ComponentManager<Raft_Network>.Value;
+            if (net != null)
+            {
+                net.OnCrossplayJoinComplete += HandleCrossplayJoinComplete;
+                _subscribedCrossplayNet = net;
+            }
+        }
+
+        private static void UnsubscribeJoinEvents()
+        {
+            if (_joinEventsSubscribed)
+            {
+                Raft_Network.OnJoinResult -= HandleSteamJoinResult;
+                _joinEventsSubscribed = false;
+            }
+            if (_subscribedCrossplayNet != null)
+            {
+                _subscribedCrossplayNet.OnCrossplayJoinComplete -= HandleCrossplayJoinComplete;
+                _subscribedCrossplayNet = null;
+            }
+        }
+
+        private static void HandleSteamJoinResult(CSteamID remoteId, InitiateResult result)
+        {
+            if (_phase != VoyagePhase.ConnectingToTarget || _targetKind != VoyageTargetKind.SteamFriend)
+            {
+                return;
+            }
+            if (result == InitiateResult.Success || result == InitiateResult.VersionZeroSuccess)
+            {
+                return;
+            }
+            ResetVoyage(FormatInitiateResultError(result));
+        }
+
+        private static string FormatInitiateResultError(InitiateResult result)
+        {
+            switch (result)
+            {
+                case InitiateResult.Fail_WrongPassword:
+                    return "连接被拒绝：房间密码错误。";
+                case InitiateResult.Fail_NotFriendWithHost:
+                case InitiateResult.Fail_AllowNoFriends:
+                    return "连接被拒绝：对方未开启好友加入或非好友关系。";
+                case InitiateResult.Fail_MissmatchAppBuildID:
+                    return "连接被拒绝：双方游戏版本不一致。";
+                case InitiateResult.Fail_NotHost:
+                    return "连接失败：对方当前未在主持多人世界。";
+                case InitiateResult.Fail_AlreadyOnServer:
+                case InitiateResult.Fail_AlreadyConnecting:
+                    return "连接失败：已在服务器或正在连接中。";
+                default:
+                    return $"连接被拒绝 ({result})。";
+            }
+        }
+
+        private static void HandleCrossplayJoinComplete(CrossplayJoinErrorCode err)
+        {
+            if (_phase != VoyagePhase.ConnectingToTarget || _targetKind != VoyageTargetKind.WorldCode)
+            {
+                return;
+            }
+            string msg;
+            switch (err)
+            {
+                case CrossplayJoinErrorCode.PasswordRequired:
+                    msg = "该世界需要密码，请填写房间密码后重试。";
+                    break;
+                case CrossplayJoinErrorCode.PasswordIncorrect:
+                    msg = "世界代码密码错误。";
+                    break;
+                case CrossplayJoinErrorCode.WorldCodeIncorrect:
+                    msg = "世界代码无效或房间已关闭。";
+                    break;
+                default:
+                    msg = $"跨平台加入失败 ({err})。";
+                    break;
+            }
+            ResetVoyage(msg);
+        }
+
         public static void TeleportLocalPlayerOntoShip(ShipInstance ship)
         {
             if (ship == null || ship.LockedPivot == null)
@@ -521,15 +655,41 @@ namespace MultiRaftCore.CrossWorld
                 return;
             }
 
+            if (ship.RaftBounds != null)
+            {
+                using (ShipScope.Enter(ship))
+                {
+                    ship.RaftBounds.Initialize();
+                }
+            }
+            Physics.SyncTransforms();
+
             Vector3 targetWorldPos;
             List<PlanarBeaconNode> beacons = PlanarBeaconNode.FindBeaconsOnShip(ship.ShipId);
             if (beacons.Count > 0 && beacons[0] != null)
             {
                 targetWorldPos = beacons[0].transform.position + ship.LockedPivot.up * 0.45f;
             }
-            else if (ship.RaftBounds != null && ship.RaftBounds.WalkableBlocksCount > 0)
+            else if (ship.RaftBounds != null && ship.RaftBounds.walkableBlocks != null && ship.RaftBounds.walkableBlocks.Count > 0)
             {
-                targetWorldPos = ship.RaftBounds.Center + ship.LockedPivot.up * 1.25f;
+                Vector3 center = ship.RaftBounds.Center;
+                Block bestBlock = null;
+                float bestDistSq = float.MaxValue;
+                List<Block> walkables = ship.RaftBounds.walkableBlocks;
+                for (int i = 0; i < walkables.Count; i++)
+                {
+                    Block wb = walkables[i];
+                    if (wb == null) continue;
+                    float dSq = (wb.transform.position - center).sqrMagnitude;
+                    if (dSq < bestDistSq)
+                    {
+                        bestDistSq = dSq;
+                        bestBlock = wb;
+                    }
+                }
+                targetWorldPos = bestBlock != null
+                    ? bestBlock.transform.position + ship.LockedPivot.up * 1.15f
+                    : ship.RaftBounds.Center + ship.LockedPivot.up * 1.25f;
             }
             else
             {
@@ -560,7 +720,7 @@ namespace MultiRaftCore.CrossWorld
             MrNetTransport.NotifyLocalPlayerShipChanged(ship.ShipId);
         }
 
-        public static void TriggerImmediateShipSave(bool silent)
+        public static void TriggerImmediateShipSave(bool silent, bool force = false)
         {
             if (Raft_Network.InMenuScene || SaveAndLoad.IsGameLoading || !Raft_Network.WorldHasBeenRecieved)
             {
@@ -572,7 +732,7 @@ namespace MultiRaftCore.CrossWorld
             }
 
             float now = Time.realtimeSinceStartup;
-            if (silent && now - _lastSaveRealtime < 2.0f)
+            if (silent && !force && now - _lastSaveRealtime < 2.0f)
             {
                 return;
             }
@@ -580,7 +740,7 @@ namespace MultiRaftCore.CrossWorld
 
             if (Raft_Network.IsHost)
             {
-                CrossWorldTransferService.AutoSaveLocalBeaconShips();
+                CrossWorldTransferService.AutoSaveLocalBeaconShips(onlyDirty: !force);
                 return;
             }
 
@@ -593,6 +753,15 @@ namespace MultiRaftCore.CrossWorld
             if (targetShipId == 0)
             {
                 return;
+            }
+
+            if (!force)
+            {
+                ShipInstance s = ShipRegistry.GetShip(targetShipId);
+                if (s != null && !s.IsBlueprintDirty)
+                {
+                    return;
+                }
             }
 
             string unused;
@@ -644,11 +813,15 @@ namespace MultiRaftCore.CrossWorld
 
         private static void ResetVoyage(string message)
         {
+            UnsubscribeJoinEvents();
             _phase = VoyagePhase.Idle;
             _phaseTimer = 0f;
             _settleTimer = 0f;
             _targetBoardShipId = 0;
             _snapshotArrived = false;
+            _createEndReceived = false;
+            _boardingPostEndDelay = 0f;
+            _tcpSawConnecting = false;
             VoyageStatusMessage = message ?? string.Empty;
         }
     }

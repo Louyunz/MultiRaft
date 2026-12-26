@@ -24,6 +24,8 @@ namespace MultiRaftCore.Networking
             public float PosZ;
             public float RotY;
             public bool Anchored;
+            public string BlueprintId;
+            public string ShipName;
         }
 
         public struct ShipPoseEntry
@@ -118,7 +120,9 @@ namespace MultiRaftCore.Networking
                   .Append(Fmt(e.PosY)).Append(',')
                   .Append(Fmt(e.PosZ)).Append(',')
                   .Append(Fmt(e.RotY)).Append(',')
-                  .Append(e.Anchored ? '1' : '0');
+                  .Append(e.Anchored ? '1' : '0').Append(',')
+                  .Append(EscapeMeta(e.BlueprintId)).Append(',')
+                  .Append(EscapeMeta(e.ShipName));
             }
             return sb.ToString();
         }
@@ -159,10 +163,36 @@ namespace MultiRaftCore.Networking
                     PosY = py,
                     PosZ = pz,
                     RotY = ry,
-                    Anchored = f[7] == "1"
+                    Anchored = f[7] == "1",
+                    BlueprintId = f.Length >= 10 ? UnescapeMeta(f[8]) : string.Empty,
+                    ShipName = f.Length >= 10 ? UnescapeMeta(f[9]) : string.Empty
                 });
             }
             return true;
+        }
+
+        private static string EscapeMeta(string s)
+        {
+            if (string.IsNullOrEmpty(s))
+            {
+                return string.Empty;
+            }
+            return s.Replace("%", "%25")
+                    .Replace(",", "%2C")
+                    .Replace(";", "%3B")
+                    .Replace("|", "%7C");
+        }
+
+        private static string UnescapeMeta(string s)
+        {
+            if (string.IsNullOrEmpty(s))
+            {
+                return string.Empty;
+            }
+            return s.Replace("%7C", "|")
+                    .Replace("%3B", ";")
+                    .Replace("%2C", ",")
+                    .Replace("%25", "%");
         }
 
         public static string EncodeShipPoses(IList<ShipPoseEntry> poses)

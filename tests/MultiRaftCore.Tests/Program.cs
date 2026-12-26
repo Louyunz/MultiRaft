@@ -66,6 +66,9 @@ namespace MultiRaftCore.Tests
             Run("SidecarSerializer_BeaconsRoundTrip", TestSidecarBeaconsRoundTrip);
             Run("MrNetCodec_EmptyShipTable", TestMrNetEmptyShipTable);
             Run("TcpServerListCodec_RoundTripAndValidation", TestTcpServerListCodec);
+            Run("ShipSpawnPlacement_FootprintAndSpacing", TestShipSpawnPlacementFootprintAndSpacing);
+            Run("ShipSpawnPlacement_AvoidsShipsAndObstructions", TestShipSpawnPlacementAvoidsShipsAndObstructions);
+            Run("MrNetCodec_ShipTableMetaRoundTripAndLegacyCompat", TestMrNetShipTableMetaRoundTripAndLegacyCompat);
 
             Console.WriteLine($"Tests completed: {_passed} passed, {_failed} failed.");
             Environment.Exit(_failed == 0 ? 0 : 1);
@@ -418,6 +421,93 @@ namespace MultiRaftCore.Tests
             Assert(parsed[0].Name.IndexOf('@') < 0 && parsed[0].Name.IndexOf(';') < 0, "Delimiters sanitized");
             Assert(parsed[1].Name == "127.0.0.1:28000" && parsed[1].Port == 28000, "Empty name defaults to host:port");
             Assert(parsed[2].Host == "192.168.1.5" && parsed[2].Port == 30000, "Bare host:port parsed");
+        }
+
+        private static void TestShipSpawnPlacementFootprintAndSpacing()
+        {
+            ShipSpawnPlacement.FootprintXZ emptyFp = ShipSpawnPlacement.ComputeBlueprintFootprint(null, null);
+            Assert(emptyFp.HalfWidth == 3f && emptyFp.HalfLength == 3f, "Empty footprint defaults to 6x6");
+
+            // 20m x 10m ship centered at (0,0) with block centers from -9.25..9.25 and -4.25..4.25
+            List<float> xs = new List<float> { -9.25f, 9.25f };
+            List<float> zs = new List<float> { -4.25f, 4.25f };
+            ShipSpawnPlacement.FootprintXZ fp = ShipSpawnPlacement.ComputeBlueprintFootprint(xs, zs, 0.75f);
+            Assert(Math.Abs(fp.HalfWidth - 10f) < 0.01f, "HalfWidth should be 10m");
+            Assert(Math.Abs(fp.HalfLength - 5f) < 0.01f, "HalfLength should be 5m");
+            float expectedR = (float)Math.Sqrt(10f * 10f + 5f * 5f);
+            Assert(Math.Abs(fp.Radius - expectedR) < 0.01f, "Radius should match diagonal");
+
+            float outX, outZ;
+            bool ok = ShipSpawnPlacement.TryChooseSpawnPosition(
+                0f, 0f, 1f, 0f, 0f, 1f,
+                hostRadius: 6f, incomingRadius: fp.Radius,
+                existingShips: new List<ShipSpawnPlacement.ExistingShipFootprint>
+                {
+                    new ShipSpawnPlacement.ExistingShipFootprint(0f, 0f, 6f)
+                },
+                minGapMeters: 8f, baseStepOffset: 18f,
+                isWaterClear: null,
+                out outX, out outZ);
+            Assert(ok, "Should find valid spawn position");
+            float minExpected = 6f + fp.Radius + 8f;
+            Assert(Math.Abs(outX - minExpected) < 0.01f && Math.Abs(outZ) < 0.01f, "Starboard spacing must account for hull radii + gap");
+        }
+
+        private static void TestShipSpawnPlacementAvoidsShipsAndObstructions()
+        {
+            List<ShipSpawnPlacement.ExistingShipFootprint> existing = new List<ShipSpawnPlacement.ExistingShipFootprint>
+            {
+                new ShipSpawnPlacement.ExistingShipFootprint(0f, 0f, 5f),
+                new ShipSpawnPlacement.ExistingShipFootprint(23f, 0f, 8f) // blocks starboard
+            };
+
+            float outX, outZ;
+            // Also block port side (x < -15) as island obstruction -> should pick astern (-Z)
+            bool ok = ShipSpawnPlacement.TryChooseSpawnPosition(
+                0f, 0f, 1f, 0f, 0f, 1f,
+                hostRadius: 5f, incomingRadius: 10f,
+                existingShips: existing,
+                minGapMeters: 8f, baseStepOffset: 18f,
+                isWaterClear: (cx, cz, rad) => !(cx < -15f && Math.Abs(cz) < 10f),
+                out outX, out outZ);
+            Assert(ok, "Should pick clear astern water");
+            Assert(Math.Abs(outX) < 0.01f && outZ <= -22.99f, "Should avoid occupied starboard and obstructed port");
+
+            // When all water checks fail, still returns a ship-clear fallback
+            bool fbOk = ShipSpawnPlacement.TryChooseSpawnPosition(
+                0f, 0f, 1f, 0f, 0f, 1f,
+                hostRadius: 5f, incomingRadius: 10f,
+                existingShips: existing,
+                minGapMeters: 8f, baseStepOffset: 18f,
+                isWaterClear: (cx, cz, rad) => false,
+                out outX, out outZ);
+            Assert(fbOk, "Fallback returns first ship-clear spot");
+            Assert(outX < -20f, "Fallback should pick ship-clear port side");
+        }
+
+        private static void TestMrNetShipTableMetaRoundTripAndLegacyCompat()
+        {
+            List<MrNetCodec.ShipTableEntry> src = new List<MrNetCodec.ShipTableEntry>
+            {
+                new MrNetCodec.ShipTableEntry
+                {
+                    ShipId = 3, OwnerSteamId = 12345uL, FactionId = 1,
+                    PosX = 10f, PosY = 0f, PosZ = -5f, RotY = 180f, Anchored = true,
+                    BlueprintId = "bp_a,b;c|d%e", ShipName = "远洋舰,1;2|3%4"
+                }
+            };
+            string pkt = MrNetCodec.EncodeShipTable(src);
+            int first = pkt.IndexOf('|');
+            int second = pkt.IndexOf('|', first + 1);
+            List<MrNetCodec.ShipTableEntry> dec;
+            Assert(MrNetCodec.TryDecodeShipTable(pkt.Substring(second + 1), out dec), "Decode meta ship table");
+            Assert(dec.Count == 1 && dec[0].BlueprintId == "bp_a,b;c|d%e", "BlueprintId escaped round-trip");
+            Assert(dec[0].ShipName == "远洋舰,1;2|3%4", "ShipName escaped round-trip");
+
+            // Legacy 8-field row remains valid
+            List<MrNetCodec.ShipTableEntry> legacy;
+            Assert(MrNetCodec.TryDecodeShipTable("2,999,1,1,2,3,45,0", out legacy), "Legacy 8-field decodes");
+            Assert(legacy.Count == 1 && legacy[0].ShipId == 2 && legacy[0].BlueprintId == string.Empty && legacy[0].ShipName == string.Empty, "Legacy metadata defaults empty");
         }
     }
 }

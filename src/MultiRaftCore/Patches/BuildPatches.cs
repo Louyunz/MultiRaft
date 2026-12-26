@@ -16,6 +16,11 @@ namespace MultiRaftCore.Patches
     [HarmonyPatch]
     internal static class BuildPatches
     {
+        /// <summary>
+        /// Fired on clients when a BlockCreator_CreateEndMessage batch finishes arriving from the host.
+        /// </summary>
+        public static event Action OnClientBlockCreateEnded;
+
         private static readonly FieldInfo PlayerNetworkField = AccessTools.Field(typeof(BlockCreator), "playerNetwork");
         private static readonly FieldInfo CollisionManagerField = AccessTools.Field(typeof(BlockCreator), "collisionManager");
 
@@ -166,6 +171,10 @@ namespace MultiRaftCore.Patches
             {
                 ShipRegistry.RegisterBlockShip(__result.ObjectIndex, __state.ShipId);
             }
+            if (__result != null && !SaveAndLoad.IsGameLoading)
+            {
+                ShipRegistry.MarkShipDirty(__state.ShipId);
+            }
 
             if (__result != null && __state.ShipId != 0)
             {
@@ -258,6 +267,10 @@ namespace MultiRaftCore.Patches
                             ship.CollisionManager.Initialize();
                         }
                     }
+                }
+                if (!Raft_Network.IsHost)
+                {
+                    OnClientBlockCreateEnded?.Invoke();
                 }
             }
         }

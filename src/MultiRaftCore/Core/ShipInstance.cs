@@ -10,6 +10,7 @@ namespace MultiRaftCore.Core
         public byte FactionId { get; set; }
         public string BlueprintId { get; set; }
         public string ShipName { get; set; }
+        public bool IsBlueprintDirty { get; set; } = true;
         public bool IsHostShip => ShipId == 0;
 
         public GameObject RootObject { get; set; }

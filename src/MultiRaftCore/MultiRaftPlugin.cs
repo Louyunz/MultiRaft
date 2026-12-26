@@ -40,6 +40,7 @@ namespace MultiRaftCore
         {
             MrNetTransport.Tick();
             VoyageManager.Tick();
+            CrossWorldTransferService.TickHostCleanup(UnityEngine.Mathf.Min(UnityEngine.Time.unscaledDeltaTime, 0.25f));
         }
 
         private void OnDestroy()

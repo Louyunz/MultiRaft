@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using HarmonyLib;
 using MultiRaftCore.Core;
+using MultiRaftCore.CrossWorld;
 using MultiRaftCore.Networking;
 
 namespace MultiRaftCore.Patches
@@ -48,6 +49,16 @@ namespace MultiRaftCore.Patches
             if (Raft_Network.IsHost && ShipRegistry.ShipCount > 1 && __result != null)
             {
                 MrNetTransport.InjectSyncIntoWorldMessages(__result);
+            }
+        }
+
+        [HarmonyPatch(typeof(Raft_Network), "OnDisconnect")]
+        [HarmonyPostfix]
+        private static void RaftNetwork_OnDisconnect_Postfix(Network_UserId remoteID)
+        {
+            if (Raft_Network.IsHost)
+            {
+                CrossWorldTransferService.NotifyClientDisconnected(remoteID.Id);
             }
         }
     }

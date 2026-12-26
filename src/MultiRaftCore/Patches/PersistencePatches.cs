@@ -23,7 +23,17 @@ namespace MultiRaftCore.Patches
         [HarmonyPostfix]
         private static void SaveAndLoad_SaveGame_Postfix()
         {
-            VoyageManager.TriggerImmediateShipSave(silent: true);
+            VoyageManager.TriggerImmediateShipSave(silent: true, force: true);
+        }
+
+        [HarmonyPatch(typeof(StorageManager), nameof(StorageManager.CloseStorage))]
+        [HarmonyPostfix]
+        private static void StorageManager_CloseStorage_Postfix(Storage_Small storage, bool __result)
+        {
+            if (__result && storage != null && !SaveAndLoad.IsGameLoading)
+            {
+                ShipRegistry.MarkShipDirty(ShipRegistry.GetShipId(storage.transform));
+            }
         }
 
         [HarmonyPatch(typeof(SaveAndLoad), nameof(SaveAndLoad.RestoreRGDGame))]
@@ -32,6 +42,7 @@ namespace MultiRaftCore.Patches
         {
             ShipRegistry.ClearAll(destroyGuestObjects: true);
             MrNetTransport.ResetSession();
+            CrossWorldTransferService.ResetSession();
             SidecarStorage.PrepareWorldRestore(game);
         }
 
@@ -51,6 +62,7 @@ namespace MultiRaftCore.Patches
                 VoyageManager.OnLeaveGame();
                 ShipRegistry.ClearAll(destroyGuestObjects: false);
                 MrNetTransport.ResetSession();
+                CrossWorldTransferService.ResetSession();
             }
             else if (sceneEvent == SceneEvent.JoinGame)
             {

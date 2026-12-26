@@ -191,6 +191,15 @@ namespace MultiRaftCore.Patches
                 {
                     if (removedBlocks[i] != null && removedBlocks[i].ObjectIndex != 0u)
                     {
+                        ushort sid = ShipRegistry.LookupBlockShipId(removedBlocks[i].ObjectIndex);
+                        if (sid == 0)
+                        {
+                            sid = ShipRegistry.GetShipId(removedBlocks[i].transform);
+                        }
+                        if (!SaveAndLoad.IsGameLoading)
+                        {
+                            ShipRegistry.MarkShipDirty(sid);
+                        }
                         ShipRegistry.RemoveBlockShip(removedBlocks[i].ObjectIndex);
                     }
                 }
@@ -329,6 +338,10 @@ namespace MultiRaftCore.Patches
             {
                 __state = default(ShipScope);
                 return;
+            }
+            if (__instance != null && !SaveAndLoad.IsGameLoading)
+            {
+                ShipRegistry.MarkShipDirty(ShipRegistry.GetShipId(__instance.transform));
             }
             __state = __instance != null ? ShipScope.Enter(ShipRegistry.GetShip(__instance.transform)) : default(ShipScope);
         }

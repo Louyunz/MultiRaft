@@ -182,6 +182,24 @@ namespace MultiRaftCore.Core
             return _ships.TryGetValue(shipId, out ship) ? ship : null;
         }
 
+        public static void MarkShipDirty(ushort shipId)
+        {
+            ShipInstance ship;
+            if (_ships.TryGetValue(shipId, out ship) && ship != null)
+            {
+                ship.IsBlueprintDirty = true;
+            }
+        }
+
+        public static void ClearShipDirty(ushort shipId)
+        {
+            ShipInstance ship;
+            if (_ships.TryGetValue(shipId, out ship) && ship != null)
+            {
+                ship.IsBlueprintDirty = false;
+            }
+        }
+
         public static ShipInstance GetShip(Raft raft)
         {
             if (raft == null)

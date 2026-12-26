@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Reflection;
 using HarmonyLib;
 using MultiRaftCore.Core;
+using MultiRaftCore.CrossWorld;
 using MultiRaftCore.Factory;
 using MultiRaftCore.Patches;
 using Steamworks;
@@ -230,6 +231,7 @@ namespace MultiRaftCore.Networking
             {
                 return;
             }
+            CrossWorldTransferService.NotifyClientConnected(targetId.Id);
             SendShipTableTo(targetId);
             SendIndexMapTo(targetId);
             SendPlayerShipsTo(targetId);
@@ -557,7 +559,9 @@ namespace MultiRaftCore.Networking
                     PosY = pos.y,
                     PosZ = pos.z,
                     RotY = s.RotationY,
-                    Anchored = s.IsAnchored
+                    Anchored = s.IsAnchored,
+                    BlueprintId = s.BlueprintId,
+                    ShipName = s.ShipName
                 });
             }
             return MrNetCodec.EncodeShipTable(entries);
@@ -596,6 +600,17 @@ namespace MultiRaftCore.Networking
                 {
                     ship.OwnerSteamId = e.OwnerSteamId;
                     ship.FactionId = e.FactionId;
+                }
+                if (ship != null)
+                {
+                    if (!string.IsNullOrEmpty(e.BlueprintId))
+                    {
+                        ship.BlueprintId = e.BlueprintId;
+                    }
+                    if (!string.IsNullOrEmpty(e.ShipName))
+                    {
+                        ship.ShipName = e.ShipName;
+                    }
                 }
                 if (ship != null && ship.Raft != null)
                 {
@@ -883,6 +898,10 @@ namespace MultiRaftCore.Networking
 
         private static void HandleBlueprintChunk(string rest, Network_UserId remoteId)
         {
+            if (Raft_Network.IsHost)
+            {
+                CrossWorldTransferService.NotifyClientConnected(remoteId.Id);
+            }
             string[] parts = rest.Split('|');
             if (parts.Length < 3)
             {
@@ -928,6 +947,10 @@ namespace MultiRaftCore.Networking
 
         private static void HandleHomeRequest(string rest, Network_UserId remoteId)
         {
+            if (Raft_Network.IsHost)
+            {
+                CrossWorldTransferService.NotifyClientConnected(remoteId.Id);
+            }
             string[] parts = rest.Split('|');
             if (parts.Length < 2)
             {

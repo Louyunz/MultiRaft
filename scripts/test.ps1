@@ -45,6 +45,7 @@ $sources = @(
     (Join-Path $repoRoot 'src\MultiRaftCore\Persistence\SidecarModels.cs'),
     (Join-Path $repoRoot 'src\MultiRaftCore\Persistence\SidecarSerializer.cs'),
     (Join-Path $repoRoot 'src\MultiRaftCore\CrossWorld\ShipBlueprintCodec.cs'),
+    (Join-Path $repoRoot 'src\MultiRaftCore\CrossWorld\ShipSpawnPlacement.cs'),
     (Join-Path $repoRoot 'src\MultiRaftCore\CrossWorld\TcpServerListCodec.cs'),
     (Join-Path $repoRoot 'tests\MultiRaftCore.Tests\Program.cs')
 )

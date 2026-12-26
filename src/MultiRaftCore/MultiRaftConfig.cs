@@ -16,6 +16,8 @@ namespace MultiRaftCore
         public static ConfigEntry<int> MaxGuestShipsPerPlayer { get; private set; }
         public static ConfigEntry<bool> CompetitiveReadOnlyHome { get; private set; }
         public static ConfigEntry<float> VoyageAutoSaveIntervalSeconds { get; private set; }
+        public static ConfigEntry<bool> DespawnGuestShipsOnDisconnect { get; private set; }
+        public static ConfigEntry<float> DisconnectDespawnGraceSeconds { get; private set; }
         public static ConfigEntry<string> SavedTcpServers { get; private set; }
         public static ConfigEntry<bool> VerboseLogging { get; private set; }
 
@@ -86,6 +88,18 @@ namespace MultiRaftCore
                 "VoyageAutoSaveIntervalSeconds",
                 60f,
                 "Interval in seconds for automatic background saving of your beacon-equipped ship during gameplay (0 disables timer).");
+
+            DespawnGuestShipsOnDisconnect = config.Bind(
+                "CrossWorld",
+                "DespawnGuestShipsOnDisconnect",
+                true,
+                "Automatically despawn a client's guest ship(s) on the host/headless server after they disconnect.");
+
+            DisconnectDespawnGraceSeconds = config.Bind(
+                "CrossWorld",
+                "DisconnectDespawnGraceSeconds",
+                15f,
+                "Grace delay (seconds) before despawning a disconnected client's guest ship(s), cancelled if they reconnect.");
 
             SavedTcpServers = config.Bind(
                 "CrossWorld",
